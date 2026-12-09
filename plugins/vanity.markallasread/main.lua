@@ -383,9 +383,10 @@ section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON
 section:switch("confirm", t("CONFIRM_SETTING"), false, { subtitle = t("CONFIRM_SETTING_SUBTITLE") })
 section:button("markNow", t("MARK_NOW"), ask_and_mark, { subtitle = t("MARK_NOW_SUBTITLE") })
 section:choice("buttonPlace", t("PLACE"), {
+	astral.settings.option("between", t("PLACE_BETWEEN")),
 	astral.settings.option("top", t("PLACE_TOP")),
 	astral.settings.option("bottom", t("PLACE_BOTTOM")),
-}, "top", t("PLACE_SUBTITLE"))
+}, "between", t("PLACE_SUBTITLE"))
 if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
 end
@@ -400,13 +401,22 @@ end
 -- The insert reaches that item from every icon with "^" per level up, then ">" and "+" to
 -- the item; build() only answers for that exact item, so icons in folders add nothing.
 
-local rail = { node = nil, path = nil, position = nil }
+local rail = { node = nil, path = nil, position = nil, list = nil, index = nil }
 local seen_icons = {}
 local discovering = false
 local registered_paths = {}
 
+-- The button's spot is still good while its view is on screen and, for an item of the list,
+-- still sits at the same place in the same list (a rebuilt list can move a kept view).
 local function rail_alive()
-	return rail.node ~= nil and astral.ui.node(rail.node) ~= nil
+	if rail.node == nil or astral.ui.node(rail.node) == nil then
+		return false
+	end
+	if rail.list == nil then
+		return true
+	end
+	local list = astral.ui.node(rail.list)
+	return list ~= nil and (list.children or {})[rail.index] == rail.node
 end
 
 local function set_status(text)
@@ -427,17 +437,17 @@ local function build_rail_button(target)
 		position = rail.position,
 		absolute = true,
 		fill = true,
-		height = 18,
+		height = 16,
 		fixed = true,
-		margin = 3,
-		radius = 9,
+		margin = 2,
+		radius = 8,
 		background = RAIL_BUTTON_BACKGROUND,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,
 		action = "mark_all",
 		label = t("BUTTON_LABEL"),
 		children = {
-			{ type = astral.InsertNodeType.Text, text = t("RAIL_BUTTON"), size = 10, bold = true, color = "text" },
+			{ type = astral.InsertNodeType.Text, text = t("RAIL_BUTTON"), size = 9, bold = true, color = "text" },
 		},
 	}
 end
@@ -569,31 +579,39 @@ local function discover_rail()
 	end
 	capture_layout(best_id, some_icon)
 	local up = string.rep("^", best.depth)
-	if astral.settings.get("buttonPlace", "top") == "bottom" then
+	if astral.settings.get("buttonPlace", "between") == "bottom" then
 		-- Floats at the end of the list itself, below the last server.
 		rail.node, rail.path, rail.position = best_id, up, astral.InsertPosition.End
+		rail.list, rail.index = nil, nil
 		register_path(rail.path)
 		set_status(t("RAIL_FOUND_BOTTOM", { servers = best.count, depth = best.depth }))
 		astral.ui.refresh()
 		return
 	end
 	local list = astral.ui.node(best_id)
+	-- The items above the first server: the Messages button, then usually the divider line.
+	local tops = {}
 	for index, child in ipairs(list and list.children or {}) do
-		if index > MAX_TOP_ITEMS then
+		if index > MAX_TOP_ITEMS or holds_server(child, 4) then
 			break
 		end
-		if not holds_server(child, 4) then
-			rail.node = child
-			rail.path = up .. ">" .. string.rep("+", index - 1)
-			rail.position = astral.InsertPosition.End
-			register_path(rail.path)
-			set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
-			astral.ui.refresh()
-			return
-		end
+		tops[#tops + 1] = { node = child, index = index }
+	end
+	if #tops > 0 then
+		-- "Between": the last of them (the divider, an empty gap), so the button covers no icon.
+		-- "Over Messages": the first of them.
+		local chosen = astral.settings.get("buttonPlace", "between") == "top" and tops[1] or tops[#tops]
+		rail.node, rail.list, rail.index = chosen.node, best_id, chosen.index
+		rail.path = up .. ">" .. string.rep("+", chosen.index - 1)
+		rail.position = astral.InsertPosition.End
+		register_path(rail.path)
+		set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
+		astral.ui.refresh()
+		return
 	end
 	-- No Messages button at the top: float at the start of the list itself.
 	rail.node, rail.path, rail.position = best_id, up, astral.InsertPosition.Start
+	rail.list, rail.index = nil, nil
 	register_path(rail.path)
 	set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
 	astral.ui.refresh()

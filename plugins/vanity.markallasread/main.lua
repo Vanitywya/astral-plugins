@@ -2,6 +2,8 @@ local t = astral.i18n.t
 
 local BATCH_SIZE = 100
 local SCAN_LIMIT = 200
+local GUILDS_PER_TICK = 4
+local ENTRIES_PER_TICK = 1000
 local VIEW_CHANNEL = 0x400
 local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
@@ -87,28 +89,47 @@ local function can_view(guild_id, channel_id)
 	return bits == nil or (bits & VIEW_CHANNEL) ~= 0
 end
 
+-- Each astral callback may run only so many Lua instructions, so long jobs do a slice of
+-- work per tick and continue on a timer, which starts a fresh budget.
+local function next_tick(step)
+	astral.time.after(1, safely(step))
+end
+
 -- Calls `done(targets, server_count)` with channel id -> newest message id for every server.
 local function collect(done)
 	local targets = {}
 	local crowded = {}
 	local guilds = guild_ids()
-	for _, guild_id in ipairs(guilds) do
-		local rows = astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}
-		for _index, row in ipairs(rows) do
-			add_target(targets, type(row) == "table" and row.value or nil)
+	local position = 1
+	local fetch
+
+	local function scan()
+		local stop = math.min(position + GUILDS_PER_TICK - 1, #guilds)
+		for index = position, stop do
+			local guild_id = guilds[index]
+			local rows = astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}
+			for _index, row in ipairs(rows) do
+				add_target(targets, type(row) == "table" and row.value or nil)
+			end
+			if #rows >= SCAN_LIMIT then
+				crowded[#crowded + 1] = guild_id
+			end
 		end
-		if #rows >= SCAN_LIMIT then
-			crowded[#crowded + 1] = guild_id
+		position = stop + 1
+		if position <= #guilds then
+			next_tick(scan)
+			return
 		end
-	end
-	for channel_id, entry in pairs(latest) do
-		if newer(entry, targets[channel_id]) then
-			targets[channel_id] = entry
+		for channel_id, entry in pairs(latest) do
+			if newer(entry, targets[channel_id]) then
+				targets[channel_id] = entry
+			end
 		end
+		fetch(1)
 	end
 
 	-- The store can only list 200 channels per server; ask Discord for the rest.
-	local function fetch(index)
+	fetch = function(index)
 		local guild_id = crowded[index]
 		if not guild_id then
 			done(targets, #guilds)
@@ -129,18 +150,26 @@ local function collect(done)
 			fetch(index + 1)
 		end))
 	end
-	fetch(1)
+	scan()
 end
 
-local function to_list(targets)
+-- Turns the channel map into read states for ack-bulk, a slice per tick.
+local function to_list(targets, done)
 	local list = {}
-	for channel_id, message_id in pairs(targets) do
-		list[#list + 1] = { channel_id = channel_id, message_id = message_id, read_state_type = 0 }
+	local key = nil
+	local function step()
+		for _ = 1, ENTRIES_PER_TICK do
+			local message_id
+			key, message_id = next(targets, key)
+			if key == nil then
+				done(list)
+				return
+			end
+			list[#list + 1] = { channel_id = key, message_id = message_id, read_state_type = 0 }
+		end
+		next_tick(step)
 	end
-	table.sort(list, function(left, right)
-		return left.channel_id < right.channel_id
-	end)
-	return list
+	step()
 end
 
 -- Acks `list` 100 channels at a time, waiting out rate limits, then calls `done(failed_batches)`.
@@ -186,19 +215,20 @@ local mark_all = safely(function()
 	running = true
 	astral.ui.toast(t("TITLE"), t("WORKING"))
 	collect(function(targets, servers)
-		local list = to_list(targets)
-		if #list == 0 then
-			running = false
-			astral.ui.toast(t("TITLE"), t("NOTHING"))
-			return
-		end
-		ack(list, function(failed)
-			running = false
-			if failed > 0 then
-				astral.ui.toast(t("TITLE"), t("PARTLY_FAILED", { failed = failed }))
-			else
-				astral.ui.toast(t("TITLE"), t("DONE", { channels = #list, servers = servers }))
+		to_list(targets, function(list)
+			if #list == 0 then
+				running = false
+				astral.ui.toast(t("TITLE"), t("NOTHING"))
+				return
 			end
+			ack(list, function(failed)
+				running = false
+				if failed > 0 then
+					astral.ui.toast(t("TITLE"), t("PARTLY_FAILED", { failed = failed }))
+				else
+					astral.ui.toast(t("TITLE"), t("DONE", { channels = #list, servers = servers }))
+				end
+			end)
 		end)
 	end)
 end)

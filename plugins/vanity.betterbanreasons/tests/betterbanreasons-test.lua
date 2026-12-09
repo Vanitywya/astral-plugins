@@ -103,7 +103,18 @@ local function new_astral()
 			end,
 			patch = function(selector, callback) patches[#patches + 1] = { selector = selector, callback = callback } end,
 			insert = function(selector, build, on_press)
-				inserts[#inserts + 1] = { selector = selector, build = build, on_press = on_press }
+				-- Taps arrive the way astral routes them: the action rides in a tap id
+				-- "astral.tap.<n>:<action>:<key>" that is split on the first two ":".
+				local function press(node, action)
+					local tap = "astral.tap.7:" .. action .. ":key"
+					local rest = tap:sub(#"astral.tap." + 1)
+					local after_registration = rest:match("^[^:]*:(.*)$")
+					local routed = after_registration and after_registration:match("^([^:]*):")
+					if routed then
+						on_press(node, routed)
+					end
+				end
+				inserts[#inserts + 1] = { selector = selector, build = build, on_press = press }
 			end,
 			node = function(id) return nodes[id] end,
 			refresh = function() refreshes = refreshes + 1 end,
@@ -277,18 +288,18 @@ assert(#inserts == 1, "the same node is not walked twice")
 
 local chips = inserts[1].build({})
 assert(chips.position == "start" and chips.children[1].text == "NATIVE_HEADER")
-assert(chips.children[2].action == "pick:1" and chips.children[2].children[1].text == "Spam account")
+assert(chips.children[2].action == "chip_1" and chips.children[2].children[1].text == "Spam account")
 assert(chips.children[2].children[2].text == "DELETES:DURATION_3_DAYS")
-assert(chips.children[3].action == "pick:2" and chips.children[3].children[2] == nil)
+assert(chips.children[3].action == "chip_2" and chips.children[3].children[2] == nil)
 
 -- Tapping a chip selects it; Ban then sends it without any sheet.
-inserts[1].on_press({}, "pick:1")
+inserts[1].on_press({}, "chip_1")
 chips = inserts[1].build({})
 assert(chips.children[2].background == 0xFF5865F2 and chips.children[3].background ~= 0xFF5865F2)
 assert(chips.children[#chips.children].text == "NATIVE_PICKED_HINT")
-inserts[1].on_press({}, "pick:1") -- tap again clears
+inserts[1].on_press({}, "chip_1") -- tap again clears
 assert(inserts[1].build({}).children[2].background ~= 0xFF5865F2)
-inserts[1].on_press({}, "pick:2")
+inserts[1].on_press({}, "chip_2")
 before = #sheets
 local direct = ban.request(request("6", "delete", "Typed"))
 assert(type(direct) == "table" and #sheets == before, "a picked chip wins and skips the sheet")
@@ -296,7 +307,7 @@ assert(direct.headers["x-audit-log-reason"] == "Raiding" and direct.body == nil)
 assert(ban.request(request("7", "", "Typed")) == nil, "the pick is used once")
 
 -- A stale pick is dropped.
-inserts[1].on_press({}, "pick:1")
+inserts[1].on_press({}, "chip_1")
 now = now + 11 * 60 * 1000
 assert(ban.request(request("8", "", "Typed")) == nil)
 

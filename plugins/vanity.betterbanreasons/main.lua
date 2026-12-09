@@ -434,7 +434,8 @@ local function chip(index, reason, selected)
 		radius = 10,
 		padding = 10,
 		margin = 3,
-		action = "pick:" .. index,
+		-- No ":" here: astral builds a tap id as "astral.tap.<n>:<action>:<key>" and splits on it.
+		action = "chip_" .. index,
 		label = reason.text,
 		children = children,
 	}
@@ -472,8 +473,8 @@ local function build_chips()
 end
 
 local function on_chip(_node, action)
-	local kind, index = split_action(action)
-	local reason = kind == "pick" and filled_reasons()[index] or nil
+	local index = math.tointeger(tonumber(tostring(action):match("^chip_(%d+)$") or ""))
+	local reason = index and filled_reasons()[index] or nil
 	if not reason then
 		return
 	end

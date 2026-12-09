@@ -382,14 +382,15 @@ if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
 end
 
--- The "Read all" button, a server-sized square under the Messages button, as in Vencord.
+-- The "Read all" button: a server-sized square, as in Vencord, as the last row of the
+-- server list.
 --
--- Discord's server list is a `list` whose children are the rows (Messages, the divider, then
--- one per server), and it maps a tap to a row by its position among those children: adding a
--- child to the list shifts every server by one, so taps open the server above. The button
--- goes inside the Messages row instead ("navigation.messages", the same for everyone), as
--- its last child: that row grows to make room, but the list keeps the same rows in the same
--- order, so every tap still opens the right server.
+-- Discord's server list is a `list` whose children are its rows (Messages, the divider, then
+-- one per server), and it maps a tap to a row by its position among them: a row added before
+-- the servers shifts every server by one, so taps open the server above, and the Messages row
+-- has a fixed size, so nothing fits inside it. A row added after all of Discord's rows moves
+-- nothing, so every tap still opens the right server. The list is the parent of the Messages
+-- row ("navigation.messages", the same for everyone), so "^" from it reaches the list.
 
 local MESSAGES_ROW = "navigation.messages"
 local BUTTON_SIZE = 48
@@ -399,11 +400,11 @@ local BUTTON_BACKGROUND = 0xFF2B2D31
 local BUTTON_ICON = "res://ic_mana_double_checkmark"
 local BUTTON_ICON_SIZE = 24
 
-astral.ui.insert({ id = MESSAGES_ROW }, function()
+astral.ui.insert({ id = MESSAGES_ROW, path = "^" }, function()
 	if astral.settings.get("showButton", true) ~= true then
 		return nil
 	end
-	-- A full-width row centres the square under the Messages icon. Margins are left, top,
+	-- A full-width row centres the square in the list, like a server. Margins are left, top,
 	-- right, bottom.
 	return {
 		type = astral.InsertNodeType.View,
@@ -411,7 +412,7 @@ astral.ui.insert({ id = MESSAGES_ROW }, function()
 		fill = true,
 		height = BUTTON_SIZE,
 		fixed = true,
-		margin = { 0, BUTTON_GAP, 0, 0 },
+		margin = { 0, BUTTON_GAP, 0, BUTTON_GAP },
 		row = true,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,

@@ -261,13 +261,13 @@ fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
 assert(type(switches.markNow) == "function" and command.name == "markallread")
--- The button: one insert into the Messages row ("navigation.messages"), the same for everyone,
--- no searching. It is added inside that row, as its last child, never as a row of the list
--- itself: the list maps taps to servers by row position, so the rows must stay as they are.
-assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == nil)
+-- The button: one insert into the server list, reached as the parent ("^") of the Messages
+-- row ("navigation.messages", the same for everyone), no searching. It is the list's last
+-- row: the list maps taps to servers by row position, so nothing may come before them.
+assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == "^")
 local row = insert.build({})
-assert(row.position == "end" and not row.absolute, "takes room inside the Messages row, below the icon")
-assert(row.fill == true and row.justify == "center" and row.margin[2] == 8)
+assert(row.position == "end" and not row.absolute, "a real row after every server")
+assert(row.fill == true and row.justify == "center" and row.margin[2] == 8 and row.margin[4] == 8)
 local square = row.children[1]
 assert(square.width == 48 and square.height == 48 and square.radius == 16, "server icon sized")
 assert(square.action == "mark_all" and square.label == "BUTTON_LABEL")

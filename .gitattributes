@@ -1,0 +1,2 @@
+# Signatures hash exact bytes: never convert line endings.
+* -text

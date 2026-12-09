@@ -2,21 +2,22 @@ local t = astral.i18n.t
 
 local BATCH_SIZE = 100
 local SCAN_LIMIT = 200
-local STORE_GUILDS_PER_TICK = 4
+local STORE_GUILDS_PER_TICK = 2
 local API_WORKERS = 4
 local MAX_RETRIES = 3
 local REQUEST_TIMEOUT_MS = 15000
 local DOUBLE_TAP_MS = 1500
+local DISCORD_EPOCH_MS = 1420070400000
 local VIEW_CHANNEL = 0x400
 local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
+local MAX_TOP_ITEMS = 4
 local RAIL_BUTTON_BACKGROUND = 0xF02B2D31
--- What Vencord's ReadAllNotificationsButton acks: text-like channels, voice channels (their
--- text chat) and threads. Types: text, voice, announcement, the three thread types, stage.
+-- Channels a read state applies to, as in Vencord's ReadAllNotificationsButton: text,
+-- voice (its text chat), announcement, the three thread types and stage. Categories,
+-- forums and the like are left out.
 local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true }
 
--- Newest message per channel seen over the gateway since Discord started.
-local latest = {}
 local run = nil
 
 -- An error inside an astral callback stops the whole plugin (and removes its button), so
@@ -34,19 +35,16 @@ end
 -- Only APIs and constants older astral builds have are required here (no astral.snowflake,
 -- astral.DispatchType or astral.discord.guilds).
 
--- Snowflakes are decimal strings: a longer one is newer, equal lengths compare as text.
-local function newer(candidate, current)
-	if current == nil then
-		return true
-	end
-	if #candidate ~= #current then
-		return #candidate > #current
-	end
-	return candidate > current
-end
-
 local function is_id(value)
 	return type(value) == "string" and value:match("^%d+$") ~= nil
+end
+
+-- A message id for this moment. Message ids are timestamps, so a read state at this id is
+-- past every message already sent: no need to look up each channel's last message, which
+-- is what made marking slow.
+local function snowflake_now()
+	local milliseconds = math.floor(astral.time.now_ms())
+	return string.format("%d", (milliseconds - DISCORD_EPOCH_MS) << 22)
 end
 
 local function decoded(response)
@@ -139,23 +137,23 @@ end
 -- Tells Discord on this phone that the channel is read, the way it hears about reads from
 -- your other devices, so unread dots and badges clear at once (Vencord's BULK_ACK does the
 -- same inside the desktop app). The ack-bulk request below makes it stick on Discord's side.
-local function ack_locally(channel_id, message_id)
+local function ack_locally(channel_id)
 	local gateway = astral.gateway
 	if type(gateway) ~= "table" or type(gateway.dispatch) ~= "function" then
 		return
 	end
 	pcall(gateway.dispatch, "MESSAGE_ACK", {
 		channel_id = channel_id,
-		message_id = message_id,
+		message_id = run.message_id,
 		version = run.version,
 		mention_count = 0,
 		flags = 0,
 	})
 end
 
--- One press of the button: channels are found in Discord's on-device cache and through its
--- API at the same time; each one is acked locally as soon as it's found and queued for
--- ack-bulk, which goes out 100 channels at a time while the search goes on.
+-- One press: channels come from Discord's on-device cache at once (and from its API for
+-- servers the cache knows nothing about). Each is read on the phone as soon as it's found
+-- and queued for ack-bulk, which goes out 100 channels at a time in the background.
 local send_next
 
 local function finish_if_done()
@@ -231,47 +229,69 @@ send_next = function()
 end
 
 local function offer(guild_id, channel)
-	if not run or type(channel) ~= "table" or not is_id(channel.id) then
-		return
-	end
-	local message_id = channel.last_message_id or channel.lastMessageId
-	if not is_id(message_id) then
+	if not run or type(channel) ~= "table" or not is_id(channel.id) or run.seen[channel.id] then
 		return
 	end
 	local kind = channel.type
 	if kind ~= nil and not MESSAGE_TYPES[kind] then
 		return
 	end
-	guild_id = guild_id or channel.guild_id or channel.guildId
 	if not can_view(guild_id, channel.id) then
 		return
 	end
-	local seen = latest[channel.id]
-	if seen and newer(seen, message_id) then
-		message_id = seen
-	end
-	if not newer(message_id, run.best[channel.id]) then
-		return
-	end
-	run.best[channel.id] = message_id
-	ack_locally(channel.id, message_id)
-	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = message_id, read_state_type = 0 }
+	run.seen[channel.id] = true
+	ack_locally(channel.id)
+	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = run.message_id, read_state_type = 0 }
 end
 
 local function source_done()
 	run.sources = run.sources - 1
-	if run.sources == 0 then
-		for channel_id, message_id in pairs(latest) do
-			offer(nil, { id = channel_id, last_message_id = message_id })
-		end
-	end
 	pump()
 end
 
--- Discord's on-device cache: instant, but it can lag behind or miss channels.
-local function scan_store(current)
-	local guild_ids = cached_guild_ids()
+-- Servers the cache has no channels for (or more than it can list) are asked of the API,
+-- a few at a time.
+local function fetch_api(current, guild_ids)
+	local next_index = 0
+	local working = math.min(API_WORKERS, #guild_ids)
+	local function worker()
+		if run ~= current then
+			return
+		end
+		next_index = next_index + 1
+		local guild_id = guild_ids[next_index]
+		if not guild_id then
+			working = working - 1
+			if working == 0 then
+				source_done()
+			end
+			return
+		end
+		get("/guilds/" .. guild_id .. "/channels", function(channels)
+			if run ~= current then
+				return
+			end
+			for _, channel in ipairs(type(channels) == "table" and channels or {}) do
+				offer(guild_id, channel)
+			end
+			pump()
+			worker()
+		end)
+	end
+	if working == 0 then
+		source_done()
+		return
+	end
+	for _ = 1, working do
+		worker()
+	end
+end
+
+-- Discord's on-device cache: every cached channel of every server, a few servers per tick
+-- (astral limits how much one callback may do). Servers it can't fully answer go to the API.
+local function scan_store(current, guild_ids)
 	local position = 1
+	local missing = {}
 	local function step()
 		if run ~= current then
 			return
@@ -279,8 +299,12 @@ local function scan_store(current)
 		local stop = math.min(position + STORE_GUILDS_PER_TICK - 1, #guild_ids)
 		for index = position, stop do
 			local guild_id = guild_ids[index]
-			for _, row in ipairs(astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}) do
+			local rows = astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}
+			for _, row in ipairs(rows) do
 				offer(guild_id, type(row) == "table" and row.value or nil)
+			end
+			if #rows == 0 or #rows >= SCAN_LIMIT then
+				missing[#missing + 1] = guild_id
 			end
 		end
 		position = stop + 1
@@ -288,58 +312,30 @@ local function scan_store(current)
 		if position <= #guild_ids then
 			astral.time.after(1, safely(step))
 		else
-			source_done()
+			fetch_api(current, missing)
 		end
 	end
 	step()
 end
 
--- Discord's API: every server and channel, a few servers at a time.
-local function fetch_api(current)
+local function start(current)
+	local guild_ids = cached_guild_ids()
+	if #guild_ids > 0 then
+		scan_store(current, guild_ids)
+		return
+	end
+	-- Nothing cached at all: ask Discord for the server list first.
 	get("/users/@me/guilds?limit=200", function(guilds)
 		if run ~= current then
 			return
 		end
-		local guild_ids = {}
+		local ids = {}
 		for _, guild in ipairs(type(guilds) == "table" and guilds or {}) do
 			if type(guild) == "table" and is_id(guild.id) then
-				guild_ids[#guild_ids + 1] = guild.id
+				ids[#ids + 1] = guild.id
 			end
 		end
-		local next_index = 0
-		local working = 0
-		local function worker()
-			if run ~= current then
-				return
-			end
-			next_index = next_index + 1
-			local guild_id = guild_ids[next_index]
-			if not guild_id then
-				working = working - 1
-				if working == 0 then
-					source_done()
-				end
-				return
-			end
-			get("/guilds/" .. guild_id .. "/channels", function(channels)
-				if run ~= current then
-					return
-				end
-				for _, channel in ipairs(type(channels) == "table" and channels or {}) do
-					offer(guild_id, channel)
-				end
-				pump()
-				worker()
-			end)
-		end
-		working = math.min(API_WORKERS, #guild_ids)
-		if working == 0 then
-			source_done()
-			return
-		end
-		for _ = 1, working do
-			worker()
-		end
+		scan_store(current, ids)
 	end)
 end
 
@@ -352,20 +348,17 @@ local mark_all = safely(function()
 	end
 	run = {
 		started = now,
-		best = {},
+		message_id = snowflake_now(),
+		version = math.floor(now / 1000),
+		seen = {},
 		pending = {},
 		head = 1,
 		outbox = {},
 		sending = false,
 		failed = 0,
-		sources = 2,
-		version = astral.time.now_ms() // 1000,
+		sources = 1,
 	}
-	local current = run
-	scan_store(current)
-	if run == current then
-		fetch_api(current)
-	end
+	start(run)
 end)
 
 local ask_and_mark = safely(function()
@@ -395,16 +388,18 @@ end
 
 -- The "Read all" button at the top of the server list.
 --
--- Every server icon in the list has the accessibility id "navigation.server:<id>". The
--- list itself has no id, so the plugin watches the icons and takes their lowest common
--- ancestor as the list. An insert walks up that many levels ("^" per level) from every
--- icon; astral adds nodes once per view it lands on, and build() only answers for the
--- list, so icons inside folders (which land somewhere else) add nothing.
+-- Every server icon has the accessibility id "navigation.server:<id>"; the list has none.
+-- The plugin watches the icons, takes their lowest common ancestor as the list, and finds
+-- the first item at its top that isn't a server (the Messages button). The button floats
+-- at the end of that item: `absolute` takes no room, so no icon moves and taps land where
+-- Discord expects, and being added last it draws on top, just under the Messages icon.
+-- The insert reaches that item from every icon with "^" per level up, then ">" and "+" to
+-- the item; build() only answers for that exact item, so icons in folders add nothing.
 
-local rail = { node = nil, depth = nil, servers = 0 }
+local rail = { node = nil, path = nil, position = nil }
 local seen_icons = {}
 local discovering = false
-local registered_depths = {}
+local registered_paths = {}
 
 local function rail_alive()
 	return rail.node ~= nil and astral.ui.node(rail.node) ~= nil
@@ -423,18 +418,15 @@ local function build_rail_button(target)
 	if type(target) ~= "table" or target.node == nil or target.node ~= rail.node then
 		return nil
 	end
-	-- Floating: `absolute` takes no room in the list, so Discord's icons stay exactly where
-	-- its own tap handling expects them (a button that took room shifted every tap). Added
-	-- last so it draws on top; with no offsets it sits at the top of the list.
 	return {
 		type = astral.InsertNodeType.View,
-		position = astral.InsertPosition.End,
+		position = rail.position,
 		absolute = true,
 		fill = true,
-		height = 20,
+		height = 18,
 		fixed = true,
-		margin = 4,
-		radius = 10,
+		margin = 3,
+		radius = 9,
 		background = RAIL_BUTTON_BACKGROUND,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,
@@ -452,12 +444,31 @@ local function on_rail_press(_node, action)
 	end
 end
 
-local function register_depth(depth)
-	if registered_depths[depth] then
+local function register_path(path)
+	if registered_paths[path] then
 		return
 	end
-	registered_depths[depth] = true
-	astral.ui.insert({ id = SERVER_ICON, path = string.rep("^", depth) }, build_rail_button, on_rail_press)
+	registered_paths[path] = true
+	astral.ui.insert({ id = SERVER_ICON, path = path }, build_rail_button, on_rail_press)
+end
+
+local function holds_server(id, depth)
+	local node = astral.ui.node(id)
+	if not node then
+		return false
+	end
+	if type(node.identifier) == "string" and node.identifier:sub(1, #SERVER_ICON) == SERVER_ICON then
+		return true
+	end
+	if depth <= 0 then
+		return false
+	end
+	for _, child in ipairs(node.children or {}) do
+		if holds_server(child, depth - 1) then
+			return true
+		end
+	end
+	return false
 end
 
 local function discover_rail()
@@ -496,8 +507,25 @@ local function discover_rail()
 		set_status(t("RAIL_NOT_FOUND"))
 		return
 	end
-	rail.node, rail.depth, rail.servers = best_id, best.depth, best.count
-	register_depth(best.depth)
+	local up = string.rep("^", best.depth)
+	local list = astral.ui.node(best_id)
+	for index, child in ipairs(list and list.children or {}) do
+		if index > MAX_TOP_ITEMS then
+			break
+		end
+		if not holds_server(child, 4) then
+			rail.node = child
+			rail.path = up .. ">" .. string.rep("+", index - 1)
+			rail.position = astral.InsertPosition.End
+			register_path(rail.path)
+			set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
+			astral.ui.refresh()
+			return
+		end
+	end
+	-- No Messages button at the top: float at the start of the list itself.
+	rail.node, rail.path, rail.position = best_id, up, astral.InsertPosition.Start
+	register_path(rail.path)
 	set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
 	astral.ui.refresh()
 end
@@ -524,13 +552,3 @@ astral.commands.register({
 		return nil
 	end,
 })
-
-astral.events.on(astral.Event.Gateway, function(event)
-	local data = type(event) == "table" and event.data or nil
-	if type(data) == "table" and is_id(data.guild_id) and is_id(data.channel_id) and is_id(data.id) then
-		if newer(data.id, latest[data.channel_id]) then
-			latest[data.channel_id] = data.id
-		end
-	end
-	return nil
-end, { "MESSAGE_CREATE" })

@@ -4,7 +4,7 @@ local gets = {}
 local dispatched = {}
 local toasts = {}
 local confirms = {}
-local insert, command, gateway, patch
+local insert, command, patch
 local inserts = {}
 local nodes = {}
 local notices = {}
@@ -102,25 +102,16 @@ local function answer(path)
 	return { ok = false, status = 403, body = "" }
 end
 
-local function newer_id(left, right)
-	if #left ~= #right then return #left > #right end
-	return left > right
-end
-
--- What Discord ends up with: per channel, the newest message acked (a channel is acked again
--- only when a newer message turns up); 	otal counts distinct channels.
+-- Per channel, what Discord's servers were told (answered "ok") and `total` distinct channels.
 local function acked_states()
 	local found, total = {}, 0
 	for _, request in ipairs(acks) do
 		if request.answered == "ok" then
 			for _index, state in ipairs(request.options.body.read_states) do
-				local known = found[state.channel_id]
-				if not known then
+				if not found[state.channel_id] then
 					total = total + 1
 				end
-				if not known or newer_id(state.message_id, known.message_id) then
-					found[state.channel_id] = state
-				end
+				found[state.channel_id] = state
 			end
 		end
 	end
@@ -134,6 +125,14 @@ local function local_acks()
 		found[event.data.channel_id] = event.data
 	end
 	return found
+end
+
+local function count(map)
+	local total = 0
+	for _ in pairs(map) do
+		total = total + 1
+	end
+	return total
 end
 
 -- Answers every ack-bulk request with 204 (or `reply(request)`) until the run ends.
@@ -152,18 +151,26 @@ local function accept_all(reply)
 	end
 end
 
+local function rows_for(guild_id, ids, extra)
+	local rows = {}
+	for _, id in ipairs(ids) do
+		local value = { id = id, guild_id = guild_id, type = 0 }
+		for key, field in pairs(extra or {}) do value[key] = field end
+		rows[#rows + 1] = { key = guild_id .. ":" .. id, value = value }
+	end
+	return rows
+end
+
 astral = {
 	InsertNodeType = { View = "view", Image = "image", Text = "text" },
 	InsertPosition = { Start = "start", End = "end" },
 	Justify = { Center = "center" },
 	Align = { Center = "center" },
-	Event = { Gateway = "gateway" },
 	i18n = {
 		t = function(key, data)
 			if data and data.failed then return key .. ":" .. data.failed end
 			if data and data.message then return key .. ":" .. data.message end
 			if data and data.depth then return key .. ":" .. data.servers .. "@" .. data.depth end
-			if data and data.chain then return key .. ":" .. data.chain end
 			return key
 		end,
 	},
@@ -239,10 +246,6 @@ astral = {
 	commands = { register = function(spec)
 		command = { name = spec.name, description = spec.description, execute = wrap(spec.execute) }
 	end },
-	events = { on = function(event, callback, types)
-		assert(event == "gateway" and types[1] == "MESSAGE_CREATE")
-		gateway = wrap(callback)
-	end },
 }
 
 local function reset_calls()
@@ -254,20 +257,24 @@ local function fresh_plugin()
 	wrap(dofile)(arg[1])
 end
 
+local function snowflake_at(milliseconds)
+	return string.format("%d", (milliseconds - 1420070400000) << 22)
+end
+
 fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
 assert(type(switches.markNow) == "function" and command.name == "markallread")
 assert(#inserts == 0 and notices.railStatus == "RAIL_WAITING", "no button until the server list is found")
 
--- The server list: column(40) > list(50) > [dm(51), separator(52), wrap(53)>icon 101,
+-- The server list: list(50) > [messages(51) > icon(55), separator(52), wrap(53)>icon 101,
 -- wrap(54)>icon 102, folder(60) > folder list(61) > [wrap(62)>icon 103, wrap(63)>icon 104,
 -- wrap(64)>icon 105]]. The folder holds more icons than the top level, so a simple vote
 -- would pick it.
-nodes[30] = { id = 30, type = "view", children = { 40 } }
-nodes[40] = { id = 40, type = "view", parent = 30, children = { 50 } }
+nodes[40] = { id = 40, type = "view", children = { 50 } }
 nodes[50] = { id = 50, type = "list", parent = 40, children = { 51, 52, 53, 54, 60 } }
-nodes[51] = { id = 51, parent = 50, children = {} }
+nodes[51] = { id = 51, parent = 50, children = { 55 } }
+nodes[55] = { id = 55, parent = 51, type = "image", children = {} }
 nodes[52] = { id = 52, parent = 50, children = {} }
 nodes[53] = { id = 53, parent = 50, children = { 101 } }
 nodes[54] = { id = 54, parent = 50, children = { 102 } }
@@ -284,137 +291,140 @@ for _, icon in ipairs({ 103, 104, 105, 101, 102 }) do
 end
 assert(#inserts == 0, "the search waits for the list to finish drawing")
 flush()
-assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^")
+-- The Messages button (51), the first item at the top that isn't a server: ^^ to the list,
+-- then > to its first child.
+assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^>")
 assert(notices.railStatus == "RAIL_FOUND:5@2")
 
--- Only the list gets the button: not what ^^ from a foldered icon lands on. It floats
--- (absolute, added last so it draws on top) and takes no room, so no icon moves and taps
--- land where Discord expects.
-local button = insert.build({ node = 50 })
+-- Only the Messages item gets the button. It floats (absolute: no layout room, so no icon
+-- moves), added last so it draws on top, just under the Messages icon.
+local button = insert.build({ node = 51 })
 assert(button.action == "mark_all" and button.children[1].text == "RAIL_BUTTON")
 assert(button.absolute == true and button.position == "end" and button.fill == true, "floating, no layout room")
-assert(insert.build({ node = 40 }) == nil and insert.build({ node = 60 }) == nil)
+assert(insert.build({ node = 50 }) == nil and insert.build({ node = 52 }) == nil)
 assert(insert.build({ node = 61 }) == nil and insert.build({}) == nil)
 settings.showButton = false
-assert(insert.build({ node = 50 }) == nil)
+assert(insert.build({ node = 51 }) == nil)
 settings.showButton = nil
 
--- Once found, redraws don't search again; a list Discord rebuilds is found again.
+-- Once found, redraws don't search again; a list Discord rebuilds is found again, here with
+-- the separator first: the first item without a server is still chosen.
 patch({ node = 101 })
 flush()
 assert(#inserts == 1)
-nodes[50] = nil
-nodes[70] = { id = 70, type = "list", parent = 40, children = { 53, 54, 52 } }
-nodes[40].children = { 70 }
-nodes[53].parent, nodes[54].parent = 70, 70
+nodes[50], nodes[51] = nil, nil
+nodes[70] = { id = 70, type = "list", parent = 40, children = { 53, 52, 54 } }
+nodes[53].parent, nodes[54].parent, nodes[52].parent = 70, 70, 70
 patch({ node = 101 })
 patch({ node = 102 })
 flush()
-assert(#inserts == 1, "same depth: no second insert")
-assert(insert.build({ node = 70 }) ~= nil and insert.build({ node = 50 }) == nil)
+assert(#inserts == 2 and insert.selector.path == "^^>+", insert.selector.path)
+assert(insert.build({ node = 52 }) ~= nil and insert.build({ node = 53 }) == nil)
 
--- Servers 10 and 20. The on-device cache knows channel 100 (an older last message) and 105
--- (camelCase fields); Discord's API knows the rest. 10 also has a category (4), a channel with
--- no messages, a voice channel (2) and a channel you can't see; 20 is rate limited once.
+-- A list with only servers at the top: the button floats at the start of the list.
+fresh_plugin()
+nodes = {}
+nodes[80] = { id = 80, type = "list", children = { 81, 82 } }
+nodes[81] = { id = 81, parent = 80, children = { 201 } }
+nodes[82] = { id = 82, parent = 80, children = { 202 } }
+nodes[201] = { id = 201, parent = 81, identifier = "navigation.server:201", children = {} }
+nodes[202] = { id = 202, parent = 82, identifier = "navigation.server:202", children = {} }
+patch({ node = 201 })
+patch({ node = 202 })
+flush()
+assert(insert.selector.path == "^^")
+button = insert.build({ node = 80 })
+assert(button and button.position == "start" and button.absolute == true)
+
+-- Servers 10 and 20 are cached; server 20 has no cached channels, so only it is asked of the
+-- API (rate limited once). 10 has a category (4), a voice channel (2) and a channel you can't see.
+fresh_plugin()
 cached_guilds = { { id = "10" }, { id = "20" } }
 stored_channels = {
 	["10"] = {
-		{ key = "10:100", value = { id = "100", guild_id = "10", type = 0, last_message_id = "4000" } },
-		{ key = "10:105", value = { id = "105", guildId = "10", type = 0, lastMessageId = "4500" } },
+		{ key = "10:100", value = { id = "100", guild_id = "10", type = 0 } },
+		{ key = "10:101", value = { id = "101", guild_id = "10", type = 4 } },
+		{ key = "10:103", value = { id = "103", guild_id = "10", type = 2 } },
+		{ key = "10:999", value = { id = "999", guild_id = "10", type = 0 } },
+		{ key = "10:106", value = { id = "106" } },
 	},
 }
-api_guilds = { { id = "10", name = "A" }, { id = "20", name = "B" } }
-api_channels["10"] = {
-	{ id = "100", type = 0, last_message_id = "5000" },
-	{ id = "101", type = 4, last_message_id = "5001" },
-	{ id = "102", type = 0 },
-	{ id = "103", type = 2, last_message_id = "5003" },
-	{ id = "999", type = 0, last_message_id = "5999" },
-}
-api_channels["20"] = { { id = "200", type = 5, last_message_id = "6000" } }
+api_channels = { ["20"] = { { id = "200", type = 5 }, { id = "201", type = 15 } } }
 hidden["999"] = true
 rate_limited["/guilds/20/channels"] = true
 
--- Newer messages arrive over the gateway; DMs (no guild_id) are ignored.
-gateway({ type = "MESSAGE_CREATE", data = { id = "7000", channel_id = "100", guild_id = "10" } })
-gateway({ type = "MESSAGE_CREATE", data = { id = "4000", channel_id = "200", guild_id = "20" } })
-gateway({ type = "MESSAGE_CREATE", data = { id = "8000", channel_id = "300" } })
-
--- One tap: no confirmation, no toast, and the cached channels are read on the phone at once,
--- before Discord's API has answered anything.
-insert.on_press({}, "mark_all")
+-- One tap: no confirmation, no toast, every cached channel read on the phone at once with a
+-- read marker at this moment, before any request has been answered.
+local marker = snowflake_at(now)
+insert = { on_press = wrap(function() end) }
+command.execute({}, {})
 assert(#confirms == 0 and #toasts == 0)
 local instant = local_acks()
-assert(instant["100"] and instant["100"].message_id == "7000", "newest known message, from the gateway")
-assert(instant["105"] and instant["105"].message_id == "4500", "camelCase cache fields")
-assert(instant["100"].mention_count == 0 and instant["100"].version == now // 1000)
-assert(#gets == 1 and gets[1] == "/users/@me/guilds?limit=200", "the API search runs alongside")
+assert(count(instant) == 3 and instant["100"] and instant["103"] and instant["106"], count(instant))
+assert(instant["100"].message_id == marker and instant["100"].mention_count == 0)
+assert(instant["100"].version == now // 1000)
+assert(not instant["101"] and not instant["999"])
+assert(#gets == 1 and gets[1] == "/guilds/20/channels", "only the uncached server is asked of the API")
 
 -- A double tap does nothing extra.
-insert.on_press({}, "mark_all")
-assert(#gets == 1 and #confirms == 0)
+command.execute({}, {})
+assert(#gets == 1)
 
 accept_all()
-assert(gets[2] == "/guilds/10/channels" and gets[3] == "/guilds/20/channels")
-assert(gets[4] == "/guilds/20/channels", "rate limit waited out")
+assert(gets[2] == "/guilds/20/channels", "rate limit waited out")
 local acked = acked_states()
-local locally = local_acks()
-for _, id in ipairs({ "100", "103", "105", "200" }) do
-	assert(acked[id] and locally[id], "acked on Discord and on the phone: " .. id)
+for _, id in ipairs({ "100", "103", "106", "200" }) do
+	assert(acked[id] and acked[id].message_id == marker and acked[id].read_state_type == 0, id)
+	assert(local_acks()[id], id)
 end
-assert(acked["100"].message_id == "7000" and acked["200"].message_id == "6000" and acked["103"].read_state_type == 0)
-assert(not acked["101"] and not acked["102"] and not acked["999"] and not locally["999"])
+assert(not acked["101"] and not acked["201"] and not acked["999"])
 assert(#toasts == 0, "silent when it works")
 
 -- With confirmation turned on, it asks first.
 settings.confirm = true
 reset_calls()
 switches.markNow()
-assert(#confirms == 1 and confirms[1].spec.message == "CONFIRM_BODY" and #gets == 0)
+assert(#confirms == 1 and confirms[1].spec.message == "CONFIRM_BODY" and #gets == 0 and #dispatched == 0)
 confirms[1].callback(false)
 flush()
 assert(#gets == 0 and #dispatched == 0)
 settings.confirm = nil
 
--- 250 API channels go out as 100, 100, 50 while the search goes on. A rate-limited batch is
--- retried; a rejected batch is split until the one channel Discord refuses is alone.
+-- 250 cached channels go out as 100, 100, 50. A rate-limited batch is retried; a rejected
+-- batch is split until the one channel Discord refuses is alone.
 fresh_plugin()
-hidden, stored_channels, cached_guilds = {}, {}, {}
-api_guilds = { { id = "30", name = "Big" } }
-local big = {}
+hidden = {}
+cached_guilds = { { id = "30" } }
+local ids = {}
 for index = 1, 250 do
-	big[index] = { id = tostring(1000 + index), type = 0, last_message_id = "9" .. (1000 + index) }
+	ids[index] = tostring(1000 + index)
 end
-api_channels = { ["30"] = big }
+-- 250 rows is more than one cache scan lists, so keep it under: 199 cached, the rest from the API.
+stored_channels = { ["30"] = rows_for("30", { table.unpack(ids, 1, 199) }) }
+api_channels = {}
+now = now + 10000
 command.execute({}, {})
-flush()
-assert(#acks == 1 and #acks[1].options.body.read_states == 100, "one ack request in flight at a time")
+assert(#acks == 1 and #acks[1].options.body.read_states == 100, "the first 100 go out at once")
 local timers_before = timers
 acks[1].answered = "429"
 acks[1].callback({ ok = false, status = 429, body = { retry_after = 1.5 } })
-assert(timers == timers_before + 1, "waits before retrying")
+assert(timers > timers_before, "waits before retrying")
 local refused = "1137"
-local first_pending = 2
 flush()
-local index = first_pending
+local index = 2
 while acks[index] do
 	local request = acks[index]
 	local has_refused = false
 	for _, state in ipairs(request.options.body.read_states) do
 		if state.channel_id == refused then has_refused = true end
 	end
-	if has_refused then
-		request.answered = "400"
-		request.callback({ ok = false, status = 400 })
-	else
-		request.answered = "ok"
-		request.callback({ ok = true, status = 204 })
-	end
+	request.answered = has_refused and "400" or "ok"
+	request.callback(has_refused and { ok = false, status = 400 } or { ok = true, status = 204 })
 	flush()
 	index = index + 1
 end
 local found, total = acked_states()
-assert(total == 249 and not found[refused], total)
+assert(total == 198 and not found[refused], total)
 local alone = false
 for _, request in ipairs(acks) do
 	local states = request.options.body.read_states
@@ -422,49 +432,46 @@ for _, request in ipairs(acks) do
 end
 assert(alone and toasts[#toasts] == "PARTLY_FAILED:1", toasts[#toasts])
 
--- A big account: 150 servers x 300 channels, each server's channels in one API answer, plus
--- 200 cached channels in each of the first 50 servers. Every callback stays inside astral's
--- instruction budget, and every channel is acked once, with its newest message.
+-- A full cache page (200 rows) means there may be more: that server is asked of the API too.
 fresh_plugin()
-api_guilds, api_channels, stored_channels, cached_guilds = {}, {}, {}, {}
+stored_channels = { ["30"] = rows_for("30", { table.unpack(ids, 1, 200) }) }
+api_channels = { ["30"] = rows_for("30", ids) }
+for position, row in ipairs(api_channels["30"]) do api_channels["30"][position] = row.value end
+command.execute({}, {})
+assert(gets[1] == "/guilds/30/channels")
+accept_all()
+local _, all_250 = acked_states()
+assert(all_250 == 250, all_250)
+
+-- A big account: 150 cached servers x 199 cached channels. Every callback stays inside
+-- astral's instruction budget, and the whole account is read on the phone within the
+-- cache scan, before any request comes back.
+fresh_plugin()
+cached_guilds, stored_channels, api_channels = {}, {}, {}
 for server = 1, 150 do
 	local guild_id = tostring(100000 + server)
-	api_guilds[server] = { id = guild_id }
-	local channels = {}
-	for channel = 1, 300 do
-		local id = guild_id .. string.format("%03d", channel)
-		channels[channel] = { id = id, type = 0, last_message_id = id .. "9" }
+	cached_guilds[server] = { id = guild_id }
+	local server_ids = {}
+	for channel = 1, 199 do
+		server_ids[channel] = guild_id .. string.format("%03d", channel)
 	end
-	api_channels[guild_id] = channels
-	if server <= 50 then
-		cached_guilds[server] = { id = guild_id }
-		local rows = {}
-		for channel = 1, 200 do
-			local id = guild_id .. string.format("%03d", channel)
-			rows[channel] = { key = guild_id .. ":" .. id, value = { id = id, type = 0, last_message_id = id .. "1" } }
-		end
-		stored_channels[guild_id] = rows
-	end
+	stored_channels[guild_id] = rows_for(guild_id, server_ids)
 end
 command.execute({}, {})
+flush(100)
+assert(count(local_acks()) == 150 * 199, "all read on the phone within a tenth of a second")
 accept_all()
-found = acked_states()
-local count = 0
-for id, state in pairs(found) do
-	count = count + 1
-	assert(state.message_id == id .. "9", "the newest message wins")
-end
-assert(count == 150 * 300 and #toasts == 0, count)
+local _big, big_total = acked_states()
+assert(big_total == 150 * 199 and #toasts == 0, big_total)
 
--- When Discord's API is unreachable the cached channels are still read.
+-- Nothing cached at all: the server list comes from the API first.
 fresh_plugin()
-api_guilds = nil
-api_channels = {}
-cached_guilds = { { id = "40" } }
-stored_channels = { ["40"] = { { key = "40:400", value = { id = "400", type = 0, last_message_id = "123" } } } }
+cached_guilds, stored_guilds, stored_channels = {}, {}, {}
+api_guilds = { { id = "40" } }
+api_channels = { ["40"] = { { id = "400", type = 0 } } }
 command.execute({}, {})
 accept_all()
-assert(acked_states()["400"] and local_acks()["400"] and #toasts == 0)
+assert(gets[1] == "/users/@me/guilds?limit=200" and acked_states()["400"] and local_acks()["400"])
 
 -- Older astral builds without astral.discord.guilds or astral.gateway still work.
 fresh_plugin()
@@ -472,39 +479,18 @@ astral.discord.guilds = nil
 local saved_gateway = astral.gateway
 astral.gateway = nil
 stored_guilds = { { key = "40", value = { id = "40" } } }
+stored_channels = { ["40"] = rows_for("40", { "400" }) }
 command.execute({}, {})
 accept_all()
 assert(acked_states()["400"] and #dispatched == 0)
 astral.gateway = saved_gateway
 
--- Snowflake ordering without astral.snowflake: longer ids are newer.
-gateway({ type = "MESSAGE_CREATE", data = { id = "99", channel_id = "400", guild_id = "40" } })
-gateway({ type = "MESSAGE_CREATE", data = { id = "1000", channel_id = "400", guild_id = "40" } })
-reset_calls()
-command.execute({}, {})
-accept_all()
-assert(acked_states()["400"].message_id == "1000")
-
--- An error is shown as a toast and the plugin keeps working (astral would otherwise stop it
--- and remove the button).
-local real_scan = astral.discord.stored_scan
-astral.discord.stored_scan = function() error("store unavailable") end
-reset_calls()
-command.execute({}, {})
-flush()
-assert(toasts[#toasts]:find("^ERROR:.*store unavailable"), toasts[#toasts])
-astral.discord.stored_scan = real_scan
-reset_calls()
-command.execute({}, {})
-accept_all()
-assert(acked_states()["400"], "not stuck after an error")
-
 -- A request that never gets an answer (some astral builds don't call back) can't wedge the
 -- button: after its deadline the run ends, and the next tap works.
 fresh_plugin()
-api_guilds = { { id = "40" } }
-api_channels = { ["40"] = { { id = "400", type = 0, last_message_id = "777" } } }
-silent["/guilds/40/channels"] = true
+stored_channels = { ["40"] = rows_for("40", { "400" }), ["41"] = {} }
+stored_guilds = { { key = "40", value = { id = "40" } }, { key = "41", value = { id = "41" } } }
+silent["/guilds/41/channels"] = true
 command.execute({}, {})
 assert(local_acks()["400"], "the cached channel is read on the phone at once")
 accept_all()
@@ -513,24 +499,33 @@ flush(20000)
 assert(#acks == 1, "after the deadline the run finishes and sends what it found")
 accept_all()
 assert(acked_states()["400"])
-silent["/guilds/40/channels"] = nil
 now = now + 5000
 reset_calls()
 command.execute({}, {})
-assert(#dispatched > 0 and #gets == 1, "the next tap runs again")
-accept_all()
-assert(acked_states()["400"].message_id == "777")
+assert(#dispatched > 0, "the next tap runs again")
 
 -- A tap while an earlier run is still stuck starts over at once instead of being ignored.
-silent["/users/@me/guilds?limit=200"] = true
+now = now + 2000
+local before = #dispatched
+command.execute({}, {})
+assert(#dispatched > before, "a later tap reads again right away")
+silent["/guilds/41/channels"] = nil
+flush(20000)
+
+-- An error is shown as a toast and the plugin keeps working (astral would otherwise stop it
+-- and remove the button).
+local real_scan = astral.discord.stored_scan
+astral.discord.stored_scan = function() error("store unavailable") end
 now = now + 5000
 reset_calls()
 command.execute({}, {})
-assert(#gets == 1)
-now = now + 2000
+flush()
+assert(toasts[#toasts]:find("^ERROR:.*store unavailable"), toasts[#toasts])
+astral.discord.stored_scan = real_scan
+now = now + 5000
+reset_calls()
 command.execute({}, {})
-assert(#gets == 2 and #dispatched >= 2, "a later tap acks again right away")
-silent["/users/@me/guilds?limit=200"] = nil
-flush(20000)
+accept_all()
+assert(acked_states()["400"], "not stuck after an error")
 
 print("markallasread ok")

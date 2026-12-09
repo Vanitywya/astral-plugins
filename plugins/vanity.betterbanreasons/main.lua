@@ -116,13 +116,46 @@ local function open_duration_picker(current, on_pick)
 	end)
 end
 
+-- Discord's sheet renderer never pre-fills an input with `value`, so saved text is shown
+-- as text and only ever typed into empty inputs.
+local function open_rename(reason, on_save)
+	local draft = ""
+	local sheet
+	local function save(text)
+		text = trim(text or "")
+		if text ~= "" then
+			on_save(text:sub(1, MAX_REASON_LENGTH))
+			sheet:close()
+		end
+	end
+	sheet = astral.ui.sheet({
+		title = t("EDIT_TITLE"),
+		compact = true,
+		items = {
+			build.text(reason.text, { color = astral.SheetColor.Muted, lines = 3 }),
+			build.input("rename_submit", {
+				key = "rename",
+				placeholder = t("RENAME_PLACEHOLDER"),
+				change_action = "rename_text",
+			}),
+			build.button(t("SAVE"), "save", { style = astral.ButtonStyle.Primary }),
+		},
+	}, function(action, value)
+		if action == "rename_text" then
+			draft = tostring(value or "")
+		elseif action == "rename_submit" then
+			save(value)
+		elseif action == "save" then
+			save(draft)
+		end
+	end)
+end
+
 local function reason_card(index, reason)
 	return build.column({ spacing = 8, background = 0x1FFFFFFF, radius = 12, padding = 12 }, {
-		build.input(nil, {
-			key = "reason:" .. index,
-			value = reason.text,
-			placeholder = t("REASON_PLACEHOLDER"),
-			change_action = "text:" .. index,
+		build.row({ action = "edit:" .. index, spacing = 12 }, {
+			build.text(reason.text, { bold = true, grow = true, lines = 3 }),
+			build.text(t("EDIT"), { size = 13, color = astral.SheetColor.Muted }),
 		}),
 		build.text(t("DURATION_TITLE"), { size = 13, color = astral.SheetColor.Muted }),
 		build.buttons({
@@ -137,7 +170,10 @@ local function reason_card(index, reason)
 end
 
 local function open_reasons_editor()
-	local reasons = stored_reasons()
+	local reasons = filled_reasons()
+	local draft = ""
+	-- A new key gives the "new reason" input a fresh, empty box after each add.
+	local added = 0
 	local editor
 
 	local function render()
@@ -153,35 +189,50 @@ local function open_reasons_editor()
 			expanded = true,
 			items = items,
 			footer = {
-				build.button(t("ADD_REASON"), "add", { disabled = #reasons >= MAX_REASONS }),
+				build.input("add", {
+					key = "new:" .. added,
+					placeholder = t("NEW_REASON_PLACEHOLDER"),
+					change_action = "draft",
+				}),
+				build.button(t("ADD_REASON"), "add_button", {
+					style = astral.ButtonStyle.Primary,
+					disabled = #reasons >= MAX_REASONS,
+				}),
 			},
 		}
 	end
 
-	local function commit(redraw)
+	local function commit()
 		save_reasons(reasons)
-		if redraw then
-			editor:update(render())
-		end
+		editor:update(render())
 	end
 
 	editor = astral.ui.sheet(render(), function(action, value)
 		local kind, index = split_action(action)
-		if action == "add" and #reasons < MAX_REASONS then
-			reasons[#reasons + 1] = { text = "" }
-			commit(true)
-		elseif kind == "text" and reasons[index] then
-			-- No redraw: the input keeps its own text and focus through its key.
-			reasons[index].text = tostring(value or ""):sub(1, MAX_REASON_LENGTH)
-			commit(false)
+		if action == "draft" then
+			draft = tostring(value or "")
+		elseif action == "add" or action == "add_button" then
+			local text = trim(action == "add" and tostring(value or "") or draft)
+			if text ~= "" and #reasons < MAX_REASONS then
+				reasons[#reasons + 1] = { text = text:sub(1, MAX_REASON_LENGTH) }
+				draft = ""
+				added = added + 1
+				commit()
+			end
+		elseif kind == "edit" and reasons[index] then
+			local reason = reasons[index]
+			open_rename(reason, function(text)
+				reason.text = text
+				commit()
+			end)
 		elseif kind == "remove" and reasons[index] then
 			table.remove(reasons, index)
-			commit(true)
+			commit()
 		elseif kind == "pick_duration" and reasons[index] then
 			local reason = reasons[index]
 			open_duration_picker(reason.delete_seconds, function(seconds)
 				reason.delete_seconds = seconds
-				commit(true)
+				commit()
 			end)
 		end
 	end)

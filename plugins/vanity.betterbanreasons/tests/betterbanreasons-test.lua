@@ -143,25 +143,52 @@ end
 -- 1. Nothing to choose from: the ban goes straight through.
 assert(ban.request(request("1", "", nil)) == nil and #sheets == 0)
 
--- 2. Settings editor: add, type, pick a duration, add a blank one.
+local function has_text(items, wanted)
+	for _, node in ipairs(items) do
+		if node.text == wanted or (node.items and has_text(node.items, wanted)) then return true end
+	end
+	return false
+end
+
+-- 2. Settings editor: type + Add, keyboard submit, blanks ignored, rename, duration, remove.
 declared.reasons()
 local editor = sheets[1]
-editor.handler("add", "")
-editor.handler("text:1", "Spam account")
+assert(editor.spec.footer[1].key == "new:0" and editor.spec.footer[1].value == nil)
+editor.handler("add_button", "") -- nothing typed: ignored
+assert(storage.reasons == nil)
+editor.handler("draft", "Spam acc")
+editor.handler("add_button", "")
+assert(#storage.reasons == 1 and storage.reasons[1].text == "Spam acc")
+assert(editor.spec.footer[1].key == "new:1", "the new-reason box is emptied after adding")
+editor.handler("add_button", "") -- draft was cleared
+editor.handler("add", "   ")
+editor.handler("add", "Temporary")
+assert(#storage.reasons == 2)
+editor.handler("remove:2", "")
+editor.handler("edit:1", "")
+local rename = sheets[#sheets]
+assert(rename.spec.items[1].text == "Spam acc")
+rename.handler("save", "") -- nothing typed: stays open
+assert(not rename.closed)
+rename.handler("rename_text", "Spam account")
+rename.handler("save", "")
+assert(rename.closed and storage.reasons[1].text == "Spam account")
 editor.handler("pick_duration:1", "")
-local picker = sheets[2]
+local picker = sheets[#sheets]
 picker.handler("duration:7", "") -- Previous 3 days
 assert(picker.closed)
-editor.handler("add", "")
-editor.handler("add", "")
-editor.handler("text:3", "  ")
-editor.handler("remove:2", "")
 editor.handler("pick:9", "") -- unknown actions are ignored
-assert(#storage.reasons == 2)
+assert(#storage.reasons == 1)
 assert(storage.reasons[1].text == "Spam account" and storage.reasons[1].delete_seconds == 259200)
 assert(find_action(editor.spec.items, "pick_duration:1").label == "DURATION_3_DAYS")
 
--- Legacy plain-string reasons still load.
+-- Reopening shows saved reasons as text (Discord's renderer never pre-fills inputs).
+editor.handler("closed", "")
+declared.reasons()
+assert(has_text(sheets[#sheets].spec.items, "Spam account"))
+
+-- Legacy blank entries are hidden; plain-string reasons still load.
+storage.reasons[2] = { text = "  " }
 storage.reasons[3] = "Raiding"
 
 -- 3. Picking a saved reason rewrites the header (percent-encoded) and the delete duration.

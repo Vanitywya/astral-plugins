@@ -5,7 +5,7 @@ local released = {}
 local sheets = {}
 local declared = {}
 
-local fn json_encode(value)
+local function json_encode(value)
 	local keys = {}
 	for key in pairs(value) do
 		keys[#keys + 1] = key
@@ -13,13 +13,13 @@ local fn json_encode(value)
 	table.sort(keys)
 	local parts = {}
 	for _, key in ipairs(keys) do
-		parts[#parts + 1] = $"{key}={tostring(value[key])}"
+		parts[#parts + 1] = key .. "=" .. tostring(value[key])
 	end
 	return table.concat(parts, ",")
 end
 
-local fn item(kind)
-	return fn(text_or_fields, fields)
+local function item(kind)
+	return function(text_or_fields, fields)
 		local node = type(fields) == "table" and fields or {}
 		node.type = kind
 		node.text = type(text_or_fields) == "string" and text_or_fields or nil
@@ -32,7 +32,7 @@ astral = {
 	Direction = { Column = "column" },
 	SheetColor = { Muted = "muted" },
 	i18n = {
-		t = fn(key, data)
+		t = function(key, data)
 			if data and data.name then return key .. ":" .. data.name end
 			if data and data.count then return key .. ":" .. data.count end
 			if data and data.duration then return key .. ":" .. data.duration end
@@ -40,45 +40,45 @@ astral = {
 		end,
 	},
 	settings = {
-		section = fn(_section_title)
+		section = function(_section_title)
 			return {
-				button = fn(_self, key, _title, callback) declared[key] = callback end,
-				switch = fn(_self, key, _title, default) declared[key] = default end,
+				button = function(_self, key, _title, callback) declared[key] = callback end,
+				switch = function(_self, key, _title, default) declared[key] = default end,
 			}
 		end,
-		notice = fn() end,
-		get = fn(key, fallback)
+		notice = function() end,
+		get = function(key, fallback)
 			if settings[key] == nil then return fallback end
 			return settings[key]
 		end,
 	},
 	storage = {
-		get = fn(key, fallback) return storage[key] or fallback end,
-		set = fn(key, value) storage[key] = value end,
+		get = function(key, fallback) return storage[key] or fallback end,
+		set = function(key, value) storage[key] = value end,
 	},
 	ui = {
 		build = {
 			heading = item("heading"),
 			text = item("text"),
-			input = fn(action, fields) fields.type = "input"; fields.action = action; return fields end,
-			button = fn(label, action, fields)
+			input = function(action, fields) fields.type = "input"; fields.action = action; return fields end,
+			button = function(label, action, fields)
 				local node = fields or {}
 				node.type, node.label, node.action = "button", label, action
 				return node
 			end,
-			buttons = fn(entries, fields)
+			buttons = function(entries, fields)
 				local node = fields or {}
 				node.type, node.buttons = "buttons", entries
 				return node
 			end,
-			row = fn(fields, children) fields.type = "row"; fields.items = children; return fields end,
-			column = fn(fields, children) fields.type = "column"; fields.items = children; return fields end,
-			divider = fn() return { type = "divider" } end,
+			row = function(fields, children) fields.type = "row"; fields.items = children; return fields end,
+			column = function(fields, children) fields.type = "column"; fields.items = children; return fields end,
+			divider = function() return { type = "divider" } end,
 		},
-		sheet = fn(spec, handler)
+		sheet = function(spec, handler)
 			local handle = { spec = spec, handler = handler, closed = false }
-			handle.update = fn(self, next_spec) self.spec = next_spec end
-			handle.close = fn(self)
+			handle.update = function(self, next_spec) self.spec = next_spec end
+			handle.close = function(self)
 				self.closed = true
 				self.handler("closed", "")
 			end
@@ -88,20 +88,20 @@ astral = {
 	},
 	net = {
 		HOLD = "hold",
-		intercept = fn(spec) hooks[spec.method] = spec end,
-		release = fn(id, changes) released[#released + 1] = { id = id, changes = changes } end,
+		intercept = function(spec) hooks[spec.method] = spec end,
+		release = function(id, changes) released[#released + 1] = { id = id, changes = changes } end,
 	},
 	json = {
-		decode = fn(body)
+		decode = function(body)
 			if body == "delete" then return { delete_message_seconds = 3600 } end
 			if body == "bulk" then return { user_ids = { "1", "2", "3" } } end
 			error("bad json")
 		end,
 		encode = json_encode,
 	},
-	text = { truncate = fn(text, limit) return text:sub(1, limit) end },
+	text = { truncate = function(text, limit) return text:sub(1, limit) end },
 	discord = {
-		user = fn(id)
+		user = function(id)
 			if id == "42" then return { id = "42", username = "spammer", global_name = "Spam Bot" } end
 			return nil
 		end,
@@ -116,7 +116,7 @@ assert(ban and ban.path == "^/api/v%d+/guilds/%d+/bans/(%d+)$")
 assert(bulk and bulk.path == "^/api/v%d+/guilds/%d+/bulk%-ban$")
 assert(declared.isTextInputDefault == false and type(declared.reasons) == "function")
 
-local fn request(id, body, reason)
+local function request(id, body, reason)
 	return {
 		id = id,
 		method = "PUT",
@@ -126,7 +126,7 @@ local fn request(id, body, reason)
 	}
 end
 
-local fn find_action(items, wanted)
+local function find_action(items, wanted)
 	for _, node in ipairs(items) do
 		if node.action == wanted then return node end
 		if node.items then

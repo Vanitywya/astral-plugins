@@ -20,7 +20,7 @@ local DURATIONS = {
 	{ key = "DURATION_7_DAYS", seconds = 604800 },
 }
 
-local fn duration_label(seconds)
+local function duration_label(seconds)
 	for _, duration in ipairs(DURATIONS) do
 		if duration.seconds == seconds then
 			return t(duration.key)
@@ -29,7 +29,7 @@ local fn duration_label(seconds)
 	return t("DURATION_DEFAULT")
 end
 
-local fn valid_seconds(value)
+local function valid_seconds(value)
 	local seconds = math.tointeger(tonumber(value))
 	if seconds == nil then
 		return nil
@@ -42,21 +42,21 @@ local fn valid_seconds(value)
 	return nil
 end
 
-local fn trim(text)
+local function trim(text)
 	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 -- "remove:3" -> "remove", 3
-local fn split_action(action)
+local function split_action(action)
 	local kind, position = tostring(action):match("^([%w_]+):(%d+)$")
 	return kind, position and math.tointeger(tonumber(position))
 end
 
-local fn normalize_reason(entry)
+local function normalize_reason(entry)
 	if type(entry) == "string" then
 		return { text = entry }
 	end
-	if type(entry) != "table" then
+	if type(entry) ~= "table" then
 		return nil
 	end
 	return {
@@ -65,7 +65,7 @@ local fn normalize_reason(entry)
 	}
 end
 
-local fn stored_reasons()
+local function stored_reasons()
 	local stored = astral.storage.get(STORAGE_KEY, {})
 	local reasons = {}
 	for _, entry in ipairs(type(stored) == "table" and stored or {}) do
@@ -77,14 +77,14 @@ local fn stored_reasons()
 	return reasons
 end
 
-local fn save_reasons(reasons)
+local function save_reasons(reasons)
 	astral.storage.set(STORAGE_KEY, reasons)
 end
 
-local fn filled_reasons()
+local function filled_reasons()
 	local filled = {}
 	for _, reason in ipairs(stored_reasons()) do
-		if trim(reason.text) != "" then
+		if trim(reason.text) ~= "" then
 			filled[#filled + 1] = reason
 		end
 	end
@@ -93,12 +93,12 @@ end
 
 -- Settings: the reasons editor (the original's ReasonsComponent)
 
-local fn open_duration_picker(current, on_pick)
+local function open_duration_picker(current, on_pick)
 	local entries = {}
 	for index, duration in ipairs(DURATIONS) do
 		entries[#entries + 1] = {
 			label = t(duration.key),
-			action = $"duration:{index}",
+			action = "duration:" .. index,
 			style = duration.seconds == current and astral.ButtonStyle.Primary or astral.ButtonStyle.Secondary,
 		}
 	end
@@ -107,7 +107,7 @@ local fn open_duration_picker(current, on_pick)
 		title = t("DURATION_TITLE"),
 		compact = true,
 		items = { build.buttons(entries, { direction = astral.Direction.Column }) },
-	}, fn(action)
+	}, function(action)
 		local kind, index = split_action(action)
 		if kind == "duration" and DURATIONS[index] then
 			on_pick(DURATIONS[index].seconds)
@@ -116,30 +116,30 @@ local fn open_duration_picker(current, on_pick)
 	end)
 end
 
-local fn reason_card(index, reason)
+local function reason_card(index, reason)
 	return build.column({ spacing = 8, background = 0x1FFFFFFF, radius = 12, padding = 12 }, {
 		build.input(nil, {
-			key = $"reason:{index}",
+			key = "reason:" .. index,
 			value = reason.text,
 			placeholder = t("REASON_PLACEHOLDER"),
-			change_action = $"text:{index}",
+			change_action = "text:" .. index,
 		}),
 		build.buttons({
 			{
 				label = t("DURATION_BUTTON", { duration = duration_label(reason.delete_seconds) }),
-				action = $"pick_duration:{index}",
+				action = "pick_duration:" .. index,
 				style = astral.ButtonStyle.Secondary,
 			},
-			{ label = t("REMOVE"), action = $"remove:{index}", style = astral.ButtonStyle.Danger },
+			{ label = t("REMOVE"), action = "remove:" .. index, style = astral.ButtonStyle.Danger },
 		}),
 	})
 end
 
-local fn open_reasons_editor()
+local function open_reasons_editor()
 	local reasons = stored_reasons()
 	local editor
 
-	local fn render()
+	local function render()
 		local items = {}
 		if #reasons == 0 then
 			items[1] = build.text(t("NO_REASONS"), { color = astral.SheetColor.Muted })
@@ -157,14 +157,14 @@ local fn open_reasons_editor()
 		}
 	end
 
-	local fn commit(redraw)
+	local function commit(redraw)
 		save_reasons(reasons)
 		if redraw then
 			editor:update(render())
 		end
 	end
 
-	editor = astral.ui.sheet(render(), fn(action, value)
+	editor = astral.ui.sheet(render(), function(action, value)
 		local kind, index = split_action(action)
 		if action == "add" and #reasons < MAX_REASONS then
 			reasons[#reasons + 1] = { text = "" }
@@ -178,7 +178,7 @@ local fn open_reasons_editor()
 			commit(true)
 		elseif kind == "pick_duration" and reasons[index] then
 			local reason = reasons[index]
-			open_duration_picker(reason.delete_seconds, fn(seconds)
+			open_duration_picker(reason.delete_seconds, function(seconds)
 				reason.delete_seconds = seconds
 				commit(true)
 			end)
@@ -193,20 +193,20 @@ astral.settings.notice("about", t("ABOUT_TITLE"), { subtitle = t("ABOUT") })
 
 -- Ban requests: hold, ask, release
 
-local fn url_encode(text)
-	return (text:gsub("[^%w%-%._~]", fn(char)
+local function url_encode(text)
+	return (text:gsub("[^%w%-%._~]", function(char)
 		return string.format("%%%02X", char:byte())
 	end))
 end
 
-local fn url_decode(text)
-	return (text:gsub("%%(%x%x)", fn(hex)
+local function url_decode(text)
+	return (text:gsub("%%(%x%x)", function(hex)
 		return string.char(tonumber(hex, 16))
 	end))
 end
 
-local fn decode_body(body)
-	if type(body) != "string" or body == "" then
+local function decode_body(body)
+	if type(body) ~= "string" or body == "" then
 		return {}
 	end
 	local ok, decoded = pcall(astral.json.decode, body)
@@ -218,20 +218,20 @@ end
 
 -- What to release the held request with. `reason` replaces the audit log reason;
 -- `delete_seconds` replaces how much message history Discord deletes.
-local fn ban_changes(request, reason, delete_seconds)
+local function ban_changes(request, reason, delete_seconds)
 	local headers = {}
 	for name, header in pairs(type(request.headers) == "table" and request.headers or {}) do
 		local lower = tostring(name):lower()
-		if lower != REASON_HEADER and lower != "content-length" then
+		if lower ~= REASON_HEADER and lower ~= "content-length" then
 			headers[lower] = header
 		end
 	end
 	reason = trim(reason or "")
-	if reason != "" then
+	if reason ~= "" then
 		headers[REASON_HEADER] = url_encode(astral.text.truncate(reason, MAX_REASON_LENGTH, ""))
 	end
 	local changes = { headers = headers }
-	if delete_seconds != nil then
+	if delete_seconds ~= nil then
 		local body = decode_body(request.body)
 		if body then
 			body.delete_message_days = nil
@@ -243,16 +243,16 @@ local fn ban_changes(request, reason, delete_seconds)
 	return changes
 end
 
-local fn discord_reason(request)
+local function discord_reason(request)
 	local headers = type(request.headers) == "table" and request.headers or {}
 	local encoded = headers[REASON_HEADER]
-	if type(encoded) != "string" or encoded == "" then
+	if type(encoded) ~= "string" or encoded == "" then
 		return nil
 	end
 	return url_decode(encoded)
 end
 
-local fn target_label(request)
+local function target_label(request)
 	local user_id = request.path:match(BAN_PATH)
 	if user_id then
 		local user = astral.discord.user(user_id)
@@ -267,23 +267,23 @@ local fn target_label(request)
 	return nil
 end
 
-local fn reason_row(index, reason)
+local function reason_row(index, reason)
 	local lines = { build.text(reason.text, { bold = true }) }
-	if reason.delete_seconds != nil then
+	if reason.delete_seconds ~= nil then
 		lines[2] = build.text(t("DELETES", { duration = duration_label(reason.delete_seconds) }), {
 			size = 13,
 			color = astral.SheetColor.Muted,
 		})
 	end
 	return build.row({
-		action = $"pick:{index}",
+		action = "pick:" .. index,
 		background = 0x1FFFFFFF,
 		radius = 12,
 		padding = 12,
 	}, { build.column({ spacing = 2, grow = true }, lines) })
 end
 
-local fn custom_input_items(draft)
+local function custom_input_items(draft)
 	return {
 		build.input("custom", {
 			key = "custom",
@@ -295,7 +295,7 @@ local fn custom_input_items(draft)
 	}
 end
 
-local fn hold_ban(request)
+local function hold_ban(request)
 	local reasons = filled_reasons()
 	local text_first = astral.settings.get("isTextInputDefault", false) == true
 	if #reasons == 0 and not text_first then
@@ -308,7 +308,7 @@ local fn hold_ban(request)
 	local label = target_label(request)
 	local sheet
 
-	local fn finish(changes)
+	local function finish(changes)
 		if done then
 			return
 		end
@@ -319,7 +319,7 @@ local fn hold_ban(request)
 		end
 	end
 
-	local fn render()
+	local function render()
 		local items = {}
 		if label then
 			items[#items + 1] = build.text(label, { color = astral.SheetColor.Muted })
@@ -351,7 +351,7 @@ local fn hold_ban(request)
 		return { title = t("BAN_TITLE"), expanded = true, items = items }
 	end
 
-	sheet = astral.ui.sheet(render(), fn(action, value)
+	sheet = astral.ui.sheet(render(), function(action, value)
 		local kind, index = split_action(action)
 		if action == "closed" or action == "keep" then
 			finish(nil)
@@ -360,14 +360,14 @@ local fn hold_ban(request)
 		elseif action == "draft" then
 			local was_empty = trim(draft) == ""
 			draft = tostring(value or ""):sub(1, MAX_REASON_LENGTH)
-			if was_empty != (trim(draft) == "") then
+			if was_empty ~= (trim(draft) == "") then
 				sheet:update(render())
 			end
 		elseif action == "custom" or action == "custom_button" then
 			if action == "custom" then
 				draft = tostring(value or ""):sub(1, MAX_REASON_LENGTH)
 			end
-			if trim(draft) != "" then
+			if trim(draft) ~= "" then
 				finish(ban_changes(request, draft, nil))
 			end
 		end

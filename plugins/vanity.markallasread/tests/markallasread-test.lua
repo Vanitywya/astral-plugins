@@ -271,12 +271,13 @@ assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.
 -- Layout from a real phone: list #24 > [messages #25, divider #29 > line #30, server #31, ...]
 nodes[29] = { id = 29, type = "view", children = { 30 } }
 nodes[31] = { id = 31, type = "stack", identifier = "navigation.server:1579213538440912928", children = { 32 } }
-local row = insert.build({ node = 29 })
-assert(row.position == "start" and not row.absolute, "above the divider's line, taking room inside that row")
-assert(row.fill == true and row.justify == "center" and row.margin[2] == 4 and row.margin[4] == 8)
+local square = insert.build({ node = 29 })
+assert(square.position == "start" and not square.absolute, "above the divider's line, taking room inside that row")
+-- The square on its own (no full-width wrapper, which the narrow divider squeezed) and no
+-- extra margins, so it lines up with the server icons.
+assert(not square.fill and square.margin == nil)
 assert(insert.build({ node = 31 }) == nil, "never inside a server row")
 assert(insert.build({ node = 999 }) == nil and insert.build({}) == nil)
-local square = row.children[1]
 assert(square.width == 48 and square.height == 48 and square.radius == 16, "server icon sized")
 assert(square.action == "mark_all" and square.label == "BUTTON_LABEL")
 assert(square.children[1].icon == "res://ic_mana_double_checkmark")

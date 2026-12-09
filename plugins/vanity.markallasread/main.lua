@@ -394,7 +394,6 @@ end
 -- the list, ">" to its first row, "+" to the next one, the divider.
 local MESSAGES_ROW = "navigation.messages"
 local BUTTON_SIZE = 48
-local BUTTON_GAP = 8
 local BUTTON_RADIUS = 16
 local BUTTON_BACKGROUND = 0xFF2B2D31
 local BUTTON_ICON = "res://ic_mana_double_checkmark"
@@ -413,43 +412,32 @@ astral.ui.insert({ id = MESSAGES_ROW, path = "^>+" }, function(target)
 	if astral.settings.get("showButton", true) ~= true or not is_divider(target) then
 		return nil
 	end
-	-- A full-width row centres the square like a server icon, above the divider's line.
-	-- Margins are left, top, right, bottom.
+	-- The square itself, with no wrapper: the divider row is only as wide as its short line, so
+	-- a full-width wrapper squeezed the square and pulled it left. On its own, the square makes
+	-- the row 48 points wide, and Discord centres that row like every server icon. No extra
+	-- margins: the divider's own spacing matches the gaps between servers.
 	return {
 		type = astral.InsertNodeType.View,
 		position = astral.InsertPosition.Start,
-		fill = true,
+		width = BUTTON_SIZE,
 		height = BUTTON_SIZE,
 		fixed = true,
-		margin = { 0, BUTTON_GAP / 2, 0, BUTTON_GAP },
-		row = true,
+		radius = BUTTON_RADIUS,
+		background = BUTTON_BACKGROUND,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,
+		action = "mark_all",
+		label = t("BUTTON_LABEL"),
 		children = {
 			{
-				type = astral.InsertNodeType.View,
-				width = BUTTON_SIZE,
-				height = BUTTON_SIZE,
-				fixed = true,
-				radius = BUTTON_RADIUS,
-				background = BUTTON_BACKGROUND,
-				justify = astral.Justify.Center,
-				align = astral.Align.Center,
-				action = "mark_all",
-				label = t("BUTTON_LABEL"),
-				children = {
-					{
-						type = astral.InsertNodeType.Image,
-						icon = BUTTON_ICON,
-						width = BUTTON_ICON_SIZE,
-						height = BUTTON_ICON_SIZE,
-						color = "text",
-					},
-				},
+				type = astral.InsertNodeType.Image,
+				icon = BUTTON_ICON,
+				width = BUTTON_ICON_SIZE,
+				height = BUTTON_ICON_SIZE,
+				color = "text",
 			},
 		},
-	}
-end, function(_node, action)
+	}end, function(_node, action)
 	if action == "mark_all" then
 		ask_and_mark()
 	end

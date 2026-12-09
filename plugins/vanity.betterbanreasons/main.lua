@@ -124,9 +124,10 @@ local function reason_card(index, reason)
 			placeholder = t("REASON_PLACEHOLDER"),
 			change_action = "text:" .. index,
 		}),
+		build.text(t("DURATION_TITLE"), { size = 13, color = astral.SheetColor.Muted }),
 		build.buttons({
 			{
-				label = t("DURATION_BUTTON", { duration = duration_label(reason.delete_seconds) }),
+				label = duration_label(reason.delete_seconds),
 				action = "pick_duration:" .. index,
 				style = astral.ButtonStyle.Secondary,
 			},

@@ -159,7 +159,7 @@ editor.handler("remove:2", "")
 editor.handler("pick:9", "") -- unknown actions are ignored
 assert(#storage.reasons == 2)
 assert(storage.reasons[1].text == "Spam account" and storage.reasons[1].delete_seconds == 259200)
-assert(find_action(editor.spec.items, "pick_duration:1").label == "DURATION_BUTTON:DURATION_3_DAYS")
+assert(find_action(editor.spec.items, "pick_duration:1").label == "DURATION_3_DAYS")
 
 -- Legacy plain-string reasons still load.
 storage.reasons[3] = "Raiding"

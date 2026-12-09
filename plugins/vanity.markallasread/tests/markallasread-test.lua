@@ -4,15 +4,9 @@ local gets = {}
 local dispatched = {}
 local toasts = {}
 local confirms = {}
-local insert, command, patch
+local insert, command
 local inserts = {}
-local nodes = {}
-local notices = {}
 local switches = {}
-local choices = {}
-local numbers = {}
-local sheets = {}
-local copied = nil
 local timers = 0
 local tasks = {}
 local sequence = 0
@@ -183,9 +177,6 @@ astral = {
 			return {
 				switch = function(_self, key, _title, default) switches[key] = default end,
 				button = function(_self, key, _title, callback) switches[key] = wrap(callback) end,
-				choice = function(_self, key, _title, options, default)
-					choices[key] = { options = options, default = default }
-				end,
 			}
 		end,
 		get = function(key, fallback)
@@ -194,8 +185,6 @@ astral = {
 		end,
 		on_change = function() end,
 		option = function(value, title) return { value = value, title = title } end,
-		number = function(key, _title, options) numbers[key] = options end,
-		notice = function(key, _title, options) notices[key] = options.subtitle end,
 	},
 	discord = {
 		me = function() return "1" end,
@@ -248,20 +237,7 @@ astral = {
 			insert = { selector = selector, build = wrap(build), on_press = wrap(on_press) }
 			inserts[#inserts + 1] = insert
 		end,
-		patch = function(selector, callback) assert(selector == "navigation.server:"); patch = wrap(callback) end,
-		node = function(id) return nodes[id] end,
 		refresh = function() end,
-		copy = function(text) copied = text end,
-		sheet = function(spec, handler)
-			local handle = { spec = spec, handler = wrap(handler) }
-			sheets[#sheets + 1] = handle
-			return handle
-		end,
-		build = {
-			text = function(text) return { type = "text", text = text } end,
-			code = function(text) return { type = "code", text = text } end,
-			buttons = function(entries) return { type = "buttons", buttons = entries } end,
-		},
 	},
 	commands = { register = function(spec)
 		command = { name = spec.name, description = spec.description, execute = wrap(spec.execute) }
@@ -285,112 +261,20 @@ fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
 assert(type(switches.markNow) == "function" and command.name == "markallread")
-assert(#inserts == 0 and notices.railStatus == "RAIL_WAITING", "no button until the server list is found")
-
--- The server list: list(50) > [messages(51) > icon(55), separator(52), wrap(53)>icon 101,
--- wrap(54)>icon 102, folder(60) > folder list(61) > [wrap(62)>icon 103, wrap(63)>icon 104,
--- wrap(64)>icon 105]]. The folder holds more icons than the top level, so a simple vote
--- would pick it.
-nodes[40] = { id = 40, type = "view", children = { 50 } }
-nodes[50] = { id = 50, type = "list", parent = 40, children = { 51, 52, 53, 54, 60 } }
-nodes[51] = { id = 51, parent = 50, children = { 55 } }
-nodes[55] = { id = 55, parent = 51, type = "image", children = {} }
-nodes[52] = { id = 52, parent = 50, children = {} }
-nodes[53] = { id = 53, parent = 50, children = { 101 } }
-nodes[54] = { id = 54, parent = 50, children = { 102 } }
-nodes[60] = { id = 60, parent = 50, children = { 61 } }
-nodes[61] = { id = 61, parent = 60, children = { 62, 63, 64 } }
-nodes[62] = { id = 62, parent = 61, children = { 103 } }
-nodes[63] = { id = 63, parent = 61, children = { 104 } }
-nodes[64] = { id = 64, parent = 61, children = { 105 } }
-for icon, wrapper in pairs({ [101] = 53, [102] = 54, [103] = 62, [104] = 63, [105] = 64 }) do
-	nodes[icon] = { id = icon, parent = wrapper, identifier = "navigation.server:" .. icon, children = {} }
-end
-for _, icon in ipairs({ 103, 104, 105, 101, 102 }) do
-	assert(patch({ node = icon, key = tostring(icon) }) == nil, "icons are left alone")
-end
-assert(#inserts == 0, "the search waits for the list to finish drawing")
-flush()
--- The button goes in the Messages item (51), the first item above the servers: ^^ to the
--- list, then > to its first child.
-assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^>")
-assert(notices.railStatus == "RAIL_FOUND:5@2")
-assert(numbers.buttonOffset and numbers.buttonOffset.default == 60 and numbers.buttonOffset.max == 64)
-
--- Only that item gets the button. It floats (absolute: no layout room, so no icon moves),
--- added last so it draws on top, pushed down past the icon (margins are left, top, right,
--- bottom) and inset to sit centred under it.
-local button = insert.build({ node = 51 })
-assert(button.action == "mark_all" and button.children[1].text == "RAIL_BUTTON")
-assert(button.absolute == true and button.position == "end" and button.fill == true, "floating, no layout room")
-assert(type(button.margin) == "table" and button.margin[1] == 12 and button.margin[2] == 60 and button.margin[3] == 12)
-assert(button.height <= 16)
-settings.buttonOffset = 44.7
-assert(insert.build({ node = 51 }).margin[2] == 44, "the height setting moves it")
-settings.buttonOffset = 500
-assert(insert.build({ node = 51 }).margin[2] == 64, "kept within astral's margin range")
-settings.buttonOffset = nil
-assert(insert.build({ node = 50 }) == nil and insert.build({ node = 52 }) == nil)
-assert(insert.build({ node = 61 }) == nil and insert.build({}) == nil)
+-- The button: one insert into the Messages row ("navigation.messages"), the same for everyone,
+-- no searching. It is added inside that row, as its last child, never as a row of the list
+-- itself: the list maps taps to servers by row position, so the rows must stay as they are.
+assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == nil)
+local row = insert.build({})
+assert(row.position == "end" and not row.absolute, "takes room inside the Messages row, below the icon")
+assert(row.fill == true and row.justify == "center" and row.margin[2] == 8)
+local square = row.children[1]
+assert(square.width == 48 and square.height == 48 and square.radius == 16, "server icon sized")
+assert(square.action == "mark_all" and square.label == "BUTTON_LABEL")
+assert(square.children[1].icon == "res://ic_mana_double_checkmark")
 settings.showButton = false
-assert(insert.build({ node = 51 }) == nil)
+assert(insert.build({}) == nil)
 settings.showButton = nil
-
--- Once found, redraws don't search again; a list Discord rebuilds is found again, here with
--- no Messages button, only the divider above the servers.
-patch({ node = 101 })
-flush()
-assert(#inserts == 1)
-nodes[50], nodes[51] = nil, nil
-nodes[70] = { id = 70, type = "list", parent = 40, children = { 52, 53, 54 } }
-nodes[53].parent, nodes[54].parent, nodes[52].parent = 70, 70, 70
-patch({ node = 101 })
-patch({ node = 102 })
-flush()
-assert(#inserts == 1 and insert.selector.path == "^^>", "same path: the existing insert is reused")
-assert(insert.build({ node = 52 }) ~= nil and insert.build({ node = 53 }) == nil)
-
-
-assert(choices.buttonPlace.default == "under" and choices.buttonPlace.options[2].value == "bottom")
-
--- The layout of the list is captured for the diagnostics sheet and can be copied.
-switches.layout()
-local layout = sheets[#sheets]
-assert(layout.spec.items[2].text:find("(list)", 1, true) and layout.spec.items[2].text:find("id=navigation.server:", 1, true))
-layout.handler("copy")
-assert(copied and copied:find("list #70", 1, true) and copied:find("(list's parent)", 1, true), copied)
-
--- "Bottom": the button floats at the end of the list itself.
-settings.buttonPlace = "bottom"
-fresh_plugin()
-nodes[80] = { id = 80, type = "list", children = { 81, 82 } }
-nodes[81] = { id = 81, parent = 80, children = { 201 } }
-nodes[82] = { id = 82, parent = 80, children = { 202 } }
-nodes[201] = { id = 201, parent = 81, identifier = "navigation.server:201", children = {} }
-nodes[202] = { id = 202, parent = 82, identifier = "navigation.server:202", children = {} }
-patch({ node = 201 })
-patch({ node = 202 })
-flush()
-assert(insert.selector.path == "^^" and notices.railStatus == "RAIL_FOUND_BOTTOM:2@2")
-local bottom = insert.build({ node = 80 })
-assert(bottom and bottom.position == "end" and bottom.absolute == true)
-settings.buttonPlace = nil
-
--- A list with only servers at the top: the button floats at the start of the list.
-fresh_plugin()
-nodes = {}
-nodes[80] = { id = 80, type = "list", children = { 81, 82 } }
-nodes[81] = { id = 81, parent = 80, children = { 201 } }
-nodes[82] = { id = 82, parent = 80, children = { 202 } }
-nodes[201] = { id = 201, parent = 81, identifier = "navigation.server:201", children = {} }
-nodes[202] = { id = 202, parent = 82, identifier = "navigation.server:202", children = {} }
-patch({ node = 201 })
-patch({ node = 202 })
-flush()
-assert(insert.selector.path == "^^")
-button = insert.build({ node = 80 })
-assert(button and button.position == "start" and button.absolute == true)
-
 -- Servers 10 and 20 are cached; server 20 has no cached channels, so only it is asked of the
 -- API (rate limited once). 10 has a category (4), a voice channel (2) and a channel you can't see.
 fresh_plugin()
@@ -491,7 +375,7 @@ assert(alone and toasts[#toasts] == "PARTLY_FAILED:1", toasts[#toasts])
 fresh_plugin()
 stored_channels = { ["30"] = rows_for("30", { table.unpack(ids, 1, 200) }) }
 api_channels = { ["30"] = rows_for("30", ids) }
-for position, row in ipairs(api_channels["30"]) do api_channels["30"][position] = row.value end
+for position, entry in ipairs(api_channels["30"]) do api_channels["30"][position] = entry.value end
 command.execute({}, {})
 assert(gets[1] == "/guilds/30/channels")
 accept_all()

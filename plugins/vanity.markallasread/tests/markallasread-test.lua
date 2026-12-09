@@ -10,7 +10,8 @@ local nodes = {}
 local notices = {}
 local switches = {}
 local timers = 0
-local queued = {}
+local tasks = {}
+local sequence = 0
 local now = 1700000000000
 
 -- A fake Discord: API answers come back asynchronously, like on a phone; the on-device
@@ -18,6 +19,7 @@ local now = 1700000000000
 local api_guilds = {}
 local api_channels = {}
 local rate_limited = {}
+local silent = {}
 local cached_guilds = {}
 local stored_guilds = {}
 local stored_channels = {}
@@ -52,9 +54,33 @@ local function wrap(callback)
 	end
 end
 
-local function flush()
-	while #queued > 0 do
-		table.remove(queued, 1)()
+-- A clock for astral.time.after: tasks run in due order, moving `now` forward.
+local function schedule(delay, callback)
+	sequence = sequence + 1
+	local task = { due = now + delay, sequence = sequence, callback = callback }
+	tasks[#tasks + 1] = task
+	return task
+end
+
+-- Runs everything due within `window` ms (5 s by default: replies and short retries, but not
+-- a 15 s request deadline unless asked for).
+local function flush(window)
+	local deadline = now + (window or 5000)
+	while true do
+		local best, position = nil, nil
+		for index, task in ipairs(tasks) do
+			if not best or task.due < best.due or (task.due == best.due and task.sequence < best.sequence) then
+				best, position = task, index
+			end
+		end
+		if not best or best.due > deadline then
+			return
+		end
+		table.remove(tasks, position)
+		if best.due > now then
+			now = best.due
+		end
+		best.callback()
 	end
 end
 
@@ -171,7 +197,9 @@ astral = {
 		request = function(options, callback)
 			if (options.method or "GET") == "GET" then
 				gets[#gets + 1] = options.path
-				queued[#queued + 1] = wrap(function() callback(answer(options.path)) end)
+				if not silent[options.path] then
+					schedule(5, wrap(function() callback(answer(options.path)) end))
+				end
 			else
 				assert(options.method == "POST" and options.path == "/read-states/ack-bulk")
 				acks[#acks + 1] = { options = options, callback = wrap(callback) }
@@ -189,7 +217,12 @@ astral = {
 	},
 	time = {
 		now_ms = function() return now end,
-		after = function(_ms, callback) timers = timers + 1; queued[#queued + 1] = wrap(callback) end,
+		after = function(ms, callback) timers = timers + 1; return schedule(ms, wrap(callback)) end,
+		cancel = function(task)
+			for index, queued_task in ipairs(tasks) do
+				if queued_task == task then table.remove(tasks, index) return end
+			end
+		end,
 	},
 	ui = {
 		toast = function(_title, content) toasts[#toasts + 1] = content end,
@@ -212,7 +245,7 @@ astral = {
 }
 
 local function reset_calls()
-	acks, gets, queued, dispatched, toasts, confirms = {}, {}, {}, {}, {}, {}
+	acks, gets, tasks, dispatched, toasts, confirms = {}, {}, {}, {}, {}, {}
 end
 
 local function fresh_plugin()
@@ -309,7 +342,7 @@ assert(instant["105"] and instant["105"].message_id == "4500", "camelCase cache 
 assert(instant["100"].mention_count == 0 and instant["100"].version == now // 1000)
 assert(#gets == 1 and gets[1] == "/users/@me/guilds?limit=200", "the API search runs alongside")
 
--- A second tap while it runs does nothing.
+-- A double tap does nothing extra.
 insert.on_press({}, "mark_all")
 assert(#gets == 1 and #confirms == 0)
 
@@ -457,5 +490,39 @@ reset_calls()
 command.execute({}, {})
 accept_all()
 assert(acked_states()["400"], "not stuck after an error")
+
+-- A request that never gets an answer (some astral builds don't call back) can't wedge the
+-- button: after its deadline the run ends, and the next tap works.
+fresh_plugin()
+api_guilds = { { id = "40" } }
+api_channels = { ["40"] = { { id = "400", type = 0, last_message_id = "777" } } }
+silent["/guilds/40/channels"] = true
+command.execute({}, {})
+assert(local_acks()["400"], "the cached channel is read on the phone at once")
+accept_all()
+assert(#acks == 0 and #tasks > 0, "a part batch waits while the stuck request runs to its deadline")
+flush(20000)
+assert(#acks == 1, "after the deadline the run finishes and sends what it found")
+accept_all()
+assert(acked_states()["400"])
+silent["/guilds/40/channels"] = nil
+now = now + 5000
+reset_calls()
+command.execute({}, {})
+assert(#dispatched > 0 and #gets == 1, "the next tap runs again")
+accept_all()
+assert(acked_states()["400"].message_id == "777")
+
+-- A tap while an earlier run is still stuck starts over at once instead of being ignored.
+silent["/users/@me/guilds?limit=200"] = true
+now = now + 5000
+reset_calls()
+command.execute({}, {})
+assert(#gets == 1)
+now = now + 2000
+command.execute({}, {})
+assert(#gets == 2 and #dispatched >= 2, "a later tap acks again right away")
+silent["/users/@me/guilds?limit=200"] = nil
+flush(20000)
 
 print("markallasread ok")

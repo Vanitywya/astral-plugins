@@ -5,6 +5,8 @@ local SCAN_LIMIT = 200
 local STORE_GUILDS_PER_TICK = 4
 local API_WORKERS = 4
 local MAX_RETRIES = 3
+local REQUEST_TIMEOUT_MS = 15000
+local DOUBLE_TAP_MS = 1500
 local VIEW_CHANNEL = 0x400
 local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
@@ -64,11 +66,33 @@ local function retry_delay(response)
 	return math.floor(math.max(seconds, 0.5) * 1000)
 end
 
+-- Wraps a request callback so it runs exactly once: with the response, or with nil when no
+-- response arrives in time (some astral builds never call back for a request that fails).
+local function with_deadline(callback)
+	local settled = false
+	local timer = astral.time.after(REQUEST_TIMEOUT_MS, safely(function()
+		if not settled then
+			settled = true
+			callback(nil)
+		end
+	end))
+	return safely(function(response)
+		if settled then
+			return
+		end
+		settled = true
+		if timer ~= nil and type(astral.time.cancel) == "function" then
+			pcall(astral.time.cancel, timer)
+		end
+		callback(response)
+	end)
+end
+
 -- GETs a Discord API path as the signed-in account, waiting out rate limits, then calls
 -- `done(decoded_body_or_nil)`.
 local function get(path, done, retries)
 	retries = retries or 0
-	astral.discord.request({ method = "GET", path = path }, safely(function(response)
+	astral.discord.request({ method = "GET", path = path }, with_deadline(function(response)
 		local status = type(response) == "table" and response.status or 0
 		if status == 429 and retries < MAX_RETRIES then
 			astral.time.after(retry_delay(response), safely(function()
@@ -170,7 +194,7 @@ local function send(batch, retries)
 		method = "POST",
 		path = "/read-states/ack-bulk",
 		body = { read_states = states },
-	}, safely(function(response)
+	}, with_deadline(function(response)
 		if run ~= current then
 			return
 		end
@@ -319,11 +343,15 @@ local function fetch_api(current)
 	end)
 end
 
+-- Every tap starts over (an unfinished earlier run is left behind), so the button always
+-- responds; only a double tap is ignored.
 local mark_all = safely(function()
-	if run then
+	local now = astral.time.now_ms()
+	if run and now - run.started < DOUBLE_TAP_MS then
 		return
 	end
 	run = {
+		started = now,
 		best = {},
 		pending = {},
 		head = 1,

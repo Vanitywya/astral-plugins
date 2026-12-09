@@ -521,9 +521,45 @@ local function describe(node, depth)
 		.. " children=" .. #(node.children or {})
 end
 
+local MAX_DUMP_LINES = 300
+local MAX_DUMP_DEPTH = 12
+local DUMP_LEVELS_UP = 6
+local screen_dump = ""
+
+local function dump(id, depth, lines)
+	if #lines >= MAX_DUMP_LINES or depth > MAX_DUMP_DEPTH then
+		return
+	end
+	local node = astral.ui.node(id)
+	if not node then
+		return
+	end
+	lines[#lines + 1] = describe(node, depth)
+	for _, child in ipairs(node.children or {}) do
+		dump(child, depth + 1, lines)
+	end
+end
+
+-- The ban screen's layout from a few levels above "Reason for Ban", so the radio rows and
+-- the Ban button are in it too; shown in the diagnostics sheet for copying.
+local function capture_screen(label_id)
+	local top = label_id
+	for _ = 1, DUMP_LEVELS_UP do
+		local node = astral.ui.node(top)
+		if not node or not node.parent or not astral.ui.node(node.parent) then
+			break
+		end
+		top = node.parent
+	end
+	local lines = {}
+	dump(top, 0, lines)
+	screen_dump = table.concat(lines, "\n")
+end
+
 -- From the label's container, walk up to the first ancestor with an accessibility id and
 -- spell the way back down as an insert path: ">" to a first child, "+" per later sibling.
 local function discover(label_id)
+	capture_screen(label_id)
 	local label = astral.ui.node(label_id)
 	local container = label and label.parent and astral.ui.node(label.parent)
 	if not container then
@@ -590,7 +626,9 @@ local function open_diagnostics()
 		items = {
 			build.text(t("DIAG_ABOUT"), { color = astral.SheetColor.Muted }),
 			build.text(summary, { bold = true }),
-			build.code(discovery_log, { fill = true }),
+			build.code(discovery_log),
+			build.heading(t("DIAG_SCREEN")),
+			build.code(screen_dump ~= "" and screen_dump or t("DIAG_NOT_SEEN"), { fill = true }),
 			build.buttons({
 				{ label = t("DIAG_COPY"), action = "copy", style = astral.ButtonStyle.Secondary },
 				{ label = t("DIAG_RESET"), action = "reset", style = astral.ButtonStyle.Danger },
@@ -598,7 +636,8 @@ local function open_diagnostics()
 		},
 	}, function(action)
 		if action == "copy" then
-			astral.ui.copy(summary .. "\n" .. discovery_log)
+			-- astral.ui.copy takes up to 16 KiB.
+			astral.ui.copy((summary .. "\n" .. discovery_log .. "\n\n" .. screen_dump):sub(1, 16000))
 		elseif action == "reset" then
 			astral.storage.remove(ANCHOR_KEY)
 			label_node = nil

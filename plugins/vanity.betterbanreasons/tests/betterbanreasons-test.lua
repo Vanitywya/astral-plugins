@@ -321,6 +321,9 @@ local diagnostics = sheets[#sheets]
 assert(diagnostics.spec.items[2].text == "DIAG_SAVED:ban.screen >>+")
 diagnostics.handler("copy", "")
 assert(copied:find("anchor: ban.screen path: >>+", 1, true))
+assert(copied:find("view id=ban.screen", 1, true), "the layout starts from the top of the screen")
+assert(copied:find("      text id= label= text=Reason for Ban", 1, true), "and reaches the label, indented by depth")
+assert(copied:find("input id=", 1, true))
 diagnostics.handler("reset", "")
 assert(storage.ban_screen_anchor == nil and diagnostics.closed)
 

@@ -1,12 +1,12 @@
 id = "vanity.betterbanreasons"
 name = "BetterBanReasons"
 description = "Create custom reasons to pick from when you ban someone, each with its own message auto-delete duration."
-version = "0.0.5"
+version = "0.0.6"
 min_api_version = "0.1.49"
 icon = "HammerIcon"
 main = "main.lua"
 start = "idle"
-permissions = ["net.discord", "storage", "ui.dialogs", "discord.users"]
+permissions = ["net.discord", "storage", "ui.dialogs", "discord.users", "ui.patch", "ui.insert", "ui.clipboard"]
 
 [[authors]]
 name = "Vanity"

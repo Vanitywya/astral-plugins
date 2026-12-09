@@ -376,7 +376,245 @@ local function custom_input_items(draft)
 	}
 end
 
+-- Discord's own ban screen: reasons as tappable chips above "Reason for Ban"
+--
+-- Inserts only match accessibility ids, and Discord's ban screen has none we know. So a text
+-- patch finds the "Reason for Ban" label, the view tree is walked up to the nearest ancestor
+-- with an id, and an insert is registered there with the child path back down to the label's
+-- container. The selector is saved so later ban screens get the chips straight away.
+
+local LABEL_TEXTS = { "Reason for Ban", "Reason for ban" }
+local ANCHOR_KEY = "ban_screen_anchor"
+local MAX_ANCHOR_DEPTH = 12
+local MAX_CHIPS = 8
+local PICK_TTL_MS = 10 * 60 * 1000
+local CHIP_BACKGROUND = 0x1FFFFFFF
+local CHIP_SELECTED = 0xFF5865F2
+local CHIP_SUBTITLE = 0xB3FFFFFF
+
+local label_node = nil
+local picked = nil
+local registered = {}
+local discovery_log = t("DIAG_NOT_SEEN")
+
+local function label_alive()
+	return label_node ~= nil and astral.ui.node(label_node) ~= nil
+end
+
+local function picked_reason()
+	if picked and astral.time.now_ms() - picked.at < PICK_TTL_MS then
+		return picked.reason
+	end
+	picked = nil
+	return nil
+end
+
+local function chip(index, reason, selected)
+	local children = {
+		{
+			type = astral.InsertNodeType.Text,
+			text = reason.text,
+			bold = true,
+			size = 15,
+			color = selected and 0xFFFFFFFF or "text",
+		},
+	}
+	if reason.delete_seconds ~= nil then
+		children[2] = {
+			type = astral.InsertNodeType.Text,
+			text = t("DELETES", { duration = duration_label(reason.delete_seconds) }),
+			size = 12,
+			color = selected and CHIP_SUBTITLE or "text",
+		}
+	end
+	return {
+		type = astral.InsertNodeType.View,
+		fill = true,
+		background = selected and CHIP_SELECTED or CHIP_BACKGROUND,
+		radius = 10,
+		padding = 10,
+		margin = 3,
+		action = "pick:" .. index,
+		label = reason.text,
+		children = children,
+	}
+end
+
+local function build_chips()
+	if not label_alive() then
+		return nil
+	end
+	local reasons = filled_reasons()
+	if #reasons == 0 then
+		return nil
+	end
+	local current = picked_reason()
+	local children = {
+		{ type = astral.InsertNodeType.Text, text = t("NATIVE_HEADER"), size = 13, color = "text" },
+	}
+	for index = 1, math.min(#reasons, MAX_CHIPS) do
+		local reason = reasons[index]
+		children[#children + 1] = chip(index, reason, current ~= nil and current.text == reason.text)
+	end
+	children[#children + 1] = {
+		type = astral.InsertNodeType.Text,
+		text = current and t("NATIVE_PICKED_HINT") or t("NATIVE_HINT"),
+		size = 12,
+		color = "text",
+	}
+	return {
+		type = astral.InsertNodeType.View,
+		position = astral.InsertPosition.Start,
+		fill = true,
+		padding = 4,
+		children = children,
+	}
+end
+
+local function on_chip(_node, action)
+	local kind, index = split_action(action)
+	local reason = kind == "pick" and filled_reasons()[index] or nil
+	if not reason then
+		return
+	end
+	local current = picked_reason()
+	if current and current.text == reason.text then
+		picked = nil
+	else
+		picked = { reason = reason, at = astral.time.now_ms() }
+	end
+	astral.ui.refresh()
+end
+
+local function register_anchor(anchor)
+	if type(anchor) ~= "table" or type(anchor.id) ~= "string" or anchor.id == "" then
+		return
+	end
+	local path = type(anchor.path) == "string" and anchor.path or ""
+	local key = anchor.id .. "|" .. path
+	if registered[key] then
+		return
+	end
+	registered[key] = true
+	astral.ui.insert({ id = anchor.id, path = path ~= "" and path or nil }, build_chips, on_chip)
+end
+
+local function child_position(parent, child_id)
+	for position, id in ipairs(parent.children or {}) do
+		if id == child_id then
+			return position
+		end
+	end
+	return nil
+end
+
+local function describe(node, depth)
+	return string.rep("  ", depth) .. (node.type or "?")
+		.. " id=" .. tostring(node.identifier or "")
+		.. " label=" .. tostring(node.label or "")
+		.. " text=" .. tostring(node.text or "")
+		.. " children=" .. #(node.children or {})
+end
+
+-- From the label's container, walk up to the first ancestor with an accessibility id and
+-- spell the way back down as an insert path: ">" to a first child, "+" per later sibling.
+local function discover(label_id)
+	local label = astral.ui.node(label_id)
+	local container = label and label.parent and astral.ui.node(label.parent)
+	if not container then
+		discovery_log = t("DIAG_NO_PARENT")
+		return
+	end
+	local lines = { describe(label, 0) }
+	local steps = {}
+	local current = container
+	for depth = 1, MAX_ANCHOR_DEPTH do
+		lines[#lines + 1] = describe(current, depth)
+		if type(current.identifier) == "string" and current.identifier ~= "" then
+			local path = {}
+			for _, position in ipairs(steps) do
+				path[#path + 1] = ">" .. string.rep("+", position - 1)
+			end
+			local anchor = { id = current.identifier, path = table.concat(path) }
+			lines[#lines + 1] = "anchor: " .. anchor.id .. " path: " .. (anchor.path ~= "" and anchor.path or "(none)")
+			discovery_log = table.concat(lines, "\n")
+			astral.storage.set(ANCHOR_KEY, anchor)
+			register_anchor(anchor)
+			astral.ui.refresh()
+			return
+		end
+		local parent = current.parent and astral.ui.node(current.parent)
+		local position = parent and child_position(parent, current.id)
+		if not position then
+			break
+		end
+		table.insert(steps, 1, position)
+		current = parent
+	end
+	lines[#lines + 1] = t("DIAG_NO_ANCHOR")
+	discovery_log = table.concat(lines, "\n")
+end
+
+for _, text in ipairs(LABEL_TEXTS) do
+	astral.ui.patch({ text_suffix = text }, function(target)
+		local id = type(target) == "table" and target.node or nil
+		if id and id ~= label_node then
+			label_node = id
+			-- Registering inserts or refreshing from inside a patch callback is unsafe; defer.
+			astral.time.after(50, function()
+				if label_node == id then
+					discover(id)
+					astral.ui.refresh()
+				end
+			end)
+		end
+		return nil
+	end)
+end
+
+register_anchor(astral.storage.get(ANCHOR_KEY, nil))
+
+local function open_diagnostics()
+	local anchor = astral.storage.get(ANCHOR_KEY, nil)
+	local summary = type(anchor) == "table" and t("DIAG_SAVED", { id = tostring(anchor.id), path = tostring(anchor.path ~= "" and anchor.path or "-") })
+		or t("DIAG_NONE")
+	local sheet
+	sheet = astral.ui.sheet({
+		title = t("DIAG_TITLE"),
+		expanded = true,
+		items = {
+			build.text(t("DIAG_ABOUT"), { color = astral.SheetColor.Muted }),
+			build.text(summary, { bold = true }),
+			build.code(discovery_log, { fill = true }),
+			build.buttons({
+				{ label = t("DIAG_COPY"), action = "copy", style = astral.ButtonStyle.Secondary },
+				{ label = t("DIAG_RESET"), action = "reset", style = astral.ButtonStyle.Danger },
+			}),
+		},
+	}, function(action)
+		if action == "copy" then
+			astral.ui.copy(summary .. "\n" .. discovery_log)
+		elseif action == "reset" then
+			astral.storage.remove(ANCHOR_KEY)
+			label_node = nil
+			sheet:close()
+		end
+	end)
+end
+
+section:switch("askWhenEmpty", t("ASK_WHEN_EMPTY"), true, { subtitle = t("ASK_WHEN_EMPTY_SUBTITLE") })
+section:button("diagnostics", t("DIAG_TITLE"), open_diagnostics, { subtitle = t("DIAG_SUBTITLE") })
+
 local function hold_ban(request)
+	local chosen = picked_reason()
+	if chosen then
+		picked = nil
+		astral.time.after(50, astral.ui.refresh)
+		return ban_changes(request, chosen.text, chosen.delete_seconds)
+	end
+	if discord_reason(request) or astral.settings.get("askWhenEmpty", true) ~= true then
+		return nil
+	end
 	local reasons = filled_reasons()
 	local text_first = astral.settings.get("isTextInputDefault", false) == true
 	if #reasons == 0 and not text_first then

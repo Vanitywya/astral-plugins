@@ -1,0 +1,226 @@
+local t = astral.i18n.t
+
+local BATCH_SIZE = 100
+local SCAN_LIMIT = 200
+local VIEW_CHANNEL = 0x400
+local BELL = "you_bar_notifications_button"
+local ICON = "res://ic_mana_double_checkmark"
+-- Channel types that hold messages: text, voice, announcement, threads, stage.
+local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true }
+
+-- Newest message id seen per channel since Discord started, so channels that got messages
+-- after the on-device store was last written are still marked up to their latest message.
+local latest = {}
+local running = false
+
+local function newer(candidate, current)
+	return current == nil or (astral.snowflake.compare(candidate, current) or 0) > 0
+end
+
+local function is_id(value)
+	return type(value) == "string" and value:match("^%d+$") ~= nil
+end
+
+local function add_target(targets, channel)
+	if type(channel) ~= "table" or not is_id(channel.id) or not is_id(channel.last_message_id) then
+		return
+	end
+	if channel.type ~= nil and not MESSAGE_TYPES[channel.type] then
+		return
+	end
+	if newer(channel.last_message_id, targets[channel.id]) then
+		targets[channel.id] = channel.last_message_id
+	end
+end
+
+local function can_view(guild_id, channel_id)
+	local me = astral.discord.me()
+	local bits = me and astral.discord.permissions(guild_id, me, channel_id)
+	bits = math.tointeger(tonumber(bits))
+	return bits == nil or (bits & VIEW_CHANNEL) ~= 0
+end
+
+-- Calls `done(targets, server_count)` with channel id -> newest message id for every server.
+local function collect(done)
+	local targets = {}
+	local crowded = {}
+	local guilds = astral.discord.guilds() or {}
+	for _, guild in ipairs(guilds) do
+		if type(guild) == "table" and is_id(guild.id) then
+			local rows = astral.discord.stored_scan("channels", guild.id, SCAN_LIMIT) or {}
+			for _index, row in ipairs(rows) do
+				add_target(targets, type(row) == "table" and row.value or nil)
+			end
+			if #rows >= SCAN_LIMIT then
+				crowded[#crowded + 1] = guild.id
+			end
+		end
+	end
+	for channel_id, entry in pairs(latest) do
+		if newer(entry, targets[channel_id]) then
+			targets[channel_id] = entry
+		end
+	end
+
+	-- The store can only list 200 channels per server; ask Discord for the rest.
+	local function fetch(index)
+		local guild_id = crowded[index]
+		if not guild_id then
+			done(targets, #guilds)
+			return
+		end
+		astral.discord.request({ method = "GET", path = "/guilds/" .. guild_id .. "/channels" }, function(response)
+			local ok, channels = false, nil
+			if type(response) == "table" and response.ok then
+				ok, channels = pcall(astral.json.decode, response.body or "")
+			end
+			if ok and type(channels) == "table" then
+				for _, channel in ipairs(channels) do
+					if type(channel) == "table" and is_id(channel.id) and can_view(guild_id, channel.id) then
+						add_target(targets, channel)
+					end
+				end
+			end
+			fetch(index + 1)
+		end)
+	end
+	fetch(1)
+end
+
+local function to_list(targets)
+	local list = {}
+	for channel_id, message_id in pairs(targets) do
+		list[#list + 1] = { channel_id = channel_id, message_id = message_id, read_state_type = 0 }
+	end
+	table.sort(list, function(left, right)
+		return left.channel_id < right.channel_id
+	end)
+	return list
+end
+
+-- Acks `list` 100 channels at a time, waiting out rate limits, then calls `done(failed_batches)`.
+local function ack(list, done)
+	local failed = 0
+	local function send(offset, retries)
+		if offset > #list then
+			done(failed)
+			return
+		end
+		local batch = {}
+		for index = offset, math.min(offset + BATCH_SIZE - 1, #list) do
+			batch[#batch + 1] = list[index]
+		end
+		astral.discord.request({
+			method = "POST",
+			path = "/read-states/ack-bulk",
+			body = { read_states = batch },
+		}, function(response)
+			local status = type(response) == "table" and response.status or 0
+			if status == 429 and retries < 3 then
+				local ok, body = pcall(astral.json.decode, response.body or "")
+				local wait = ok and type(body) == "table" and tonumber(body.retry_after) or 2
+				astral.time.after(math.floor(math.max(wait, 0.5) * 1000), function()
+					send(offset, retries + 1)
+				end)
+				return
+			end
+			if not (type(response) == "table" and response.ok) then
+				failed = failed + 1
+			end
+			send(offset + BATCH_SIZE, 0)
+		end)
+	end
+	send(1, 0)
+end
+
+local function mark_all()
+	if running then
+		astral.ui.toast(t("TITLE"), t("ALREADY_RUNNING"))
+		return
+	end
+	running = true
+	astral.ui.toast(t("TITLE"), t("WORKING"))
+	collect(function(targets, servers)
+		local list = to_list(targets)
+		if #list == 0 then
+			running = false
+			astral.ui.toast(t("TITLE"), t("NOTHING"))
+			return
+		end
+		ack(list, function(failed)
+			running = false
+			if failed > 0 then
+				astral.ui.toast(t("TITLE"), t("PARTLY_FAILED", { failed = failed }))
+			else
+				astral.ui.toast(t("TITLE"), t("DONE", { channels = #list, servers = servers }))
+			end
+		end)
+	end)
+end
+
+local function ask_and_mark()
+	if astral.settings.get("confirm", true) ~= true then
+		mark_all()
+		return
+	end
+	local servers = #(astral.discord.guilds() or {})
+	astral.ui.confirm({
+		title = t("CONFIRM_TITLE"),
+		message = t("CONFIRM_BODY", { servers = servers }),
+		confirm = t("CONFIRM_BUTTON"),
+		cancel = t("CANCEL"),
+	}, function(accepted)
+		if accepted then
+			mark_all()
+		end
+	end)
+end
+
+local section = astral.settings.section(t("SECTION"))
+section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON_SUBTITLE") })
+section:switch("confirm", t("CONFIRM_SETTING"), true, { subtitle = t("CONFIRM_SETTING_SUBTITLE") })
+section:button("markNow", t("MARK_NOW"), ask_and_mark, { subtitle = t("MARK_NOW_SUBTITLE") })
+astral.settings.on_change("showButton", astral.ui.refresh)
+
+astral.ui.insert({ id = BELL, path = "^" }, function()
+	if astral.settings.get("showButton", true) ~= true then
+		return nil
+	end
+	return {
+		type = astral.InsertNodeType.View,
+		position = astral.InsertPosition.Start,
+		width = 36,
+		height = 36,
+		fixed = true,
+		justify = astral.Justify.Center,
+		align = astral.Align.Center,
+		action = "mark_all",
+		label = t("BUTTON_LABEL"),
+		children = {
+			{ type = astral.InsertNodeType.Image, icon = ICON, width = 22, height = 22, color = "text" },
+		},
+	}
+end, function(_node, action)
+	if action == "mark_all" then
+		ask_and_mark()
+	end
+end)
+
+astral.commands.register({
+	name = "markallread",
+	description = t("COMMAND"),
+	execute = function()
+		ask_and_mark()
+		return nil
+	end,
+})
+
+astral.events.on(astral.Event.Gateway, function(event)
+	local data = type(event) == "table" and event.data or nil
+	if type(data) == "table" and is_id(data.guild_id) and is_id(data.channel_id) and is_id(data.id) then
+		if newer(data.id, latest[data.channel_id]) then
+			latest[data.channel_id] = data.id
+		end
+	end
+	return nil
+end, { astral.DispatchType.MessageCreate })

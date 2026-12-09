@@ -151,22 +151,43 @@ local function open_rename(reason, on_save)
 	end)
 end
 
+-- Only top-level sheet items stretch to the sheet's width, so each reason is one
+-- full-width row, and its actions live in a sheet of their own.
 local function reason_card(index, reason)
-	return build.column({ spacing = 8, background = 0x1FFFFFFF, radius = 12, padding = 12 }, {
-		build.row({ action = "edit:" .. index, spacing = 12 }, {
-			build.text(reason.text, { bold = true, grow = true, lines = 3 }),
-			build.text(t("EDIT"), { size = 13, color = astral.SheetColor.Muted }),
-		}),
-		build.text(t("DURATION_TITLE"), { size = 13, color = astral.SheetColor.Muted }),
-		build.buttons({
-			{
-				label = duration_label(reason.delete_seconds),
-				action = "pick_duration:" .. index,
-				style = astral.ButtonStyle.Secondary,
-			},
-			{ label = t("REMOVE"), action = "remove:" .. index, style = astral.ButtonStyle.Danger },
+	return build.row({ action = "reason:" .. index, background = 0x1FFFFFFF, radius = 12, padding = 12 }, {
+		build.column({ spacing = 2, grow = true }, {
+			build.text(reason.text, { bold = true, lines = 3 }),
+			build.text(t("DELETES", { duration = duration_label(reason.delete_seconds) }), {
+				size = 13,
+				color = astral.SheetColor.Muted,
+			}),
 		}),
 	})
+end
+
+local function open_reason_options(reason, on_choice)
+	local options
+	options = astral.ui.sheet({
+		title = t("EDIT_TITLE"),
+		compact = true,
+		items = {
+			build.text(reason.text, { bold = true, lines = 3 }),
+			build.text(t("DELETES", { duration = duration_label(reason.delete_seconds) }), {
+				size = 13,
+				color = astral.SheetColor.Muted,
+			}),
+			build.buttons({
+				{ label = t("EDIT_TEXT"), action = "edit", style = astral.ButtonStyle.Secondary },
+				{ label = t("CHANGE_DURATION"), action = "duration", style = astral.ButtonStyle.Secondary },
+				{ label = t("REMOVE"), action = "remove", style = astral.ButtonStyle.Danger },
+			}, { direction = astral.Direction.Column }),
+		},
+	}, function(action)
+		if action == "edit" or action == "duration" or action == "remove" then
+			options:close()
+			on_choice(action)
+		end
+	end)
 end
 
 local function open_reasons_editor()
@@ -219,20 +240,28 @@ local function open_reasons_editor()
 				added = added + 1
 				commit()
 			end
-		elseif kind == "edit" and reasons[index] then
+		elseif kind == "reason" and reasons[index] then
 			local reason = reasons[index]
-			open_rename(reason, function(text)
-				reason.text = text
-				commit()
-			end)
-		elseif kind == "remove" and reasons[index] then
-			table.remove(reasons, index)
-			commit()
-		elseif kind == "pick_duration" and reasons[index] then
-			local reason = reasons[index]
-			open_duration_picker(reason.delete_seconds, function(seconds)
-				reason.delete_seconds = seconds
-				commit()
+			open_reason_options(reason, function(choice)
+				if choice == "edit" then
+					open_rename(reason, function(text)
+						reason.text = text
+						commit()
+					end)
+				elseif choice == "duration" then
+					open_duration_picker(reason.delete_seconds, function(seconds)
+						reason.delete_seconds = seconds
+						commit()
+					end)
+				else
+					for position, entry in ipairs(reasons) do
+						if entry == reason then
+							table.remove(reasons, position)
+							break
+						end
+					end
+					commit()
+				end
 			end)
 		end
 	end)

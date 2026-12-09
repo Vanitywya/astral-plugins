@@ -1,7 +1,7 @@
 [[plugins]]
 id = "vanity.betterbanreasons"
 name = "BetterBanReasons"
-version = "0.0.4"
+version = "0.0.5"
 min_api_version = "0.1.49"
 description = "Create custom reasons to pick from when you ban someone, each with its own message auto-delete duration."
 icon = "HammerIcon"

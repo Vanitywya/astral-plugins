@@ -164,8 +164,13 @@ editor.handler("add_button", "") -- draft was cleared
 editor.handler("add", "   ")
 editor.handler("add", "Temporary")
 assert(#storage.reasons == 2)
-editor.handler("remove:2", "")
-editor.handler("edit:1", "")
+editor.handler("reason:2", "")
+local options = sheets[#sheets]
+assert(find_action(options.spec.items, "remove").style == "danger")
+options.handler("remove", "")
+assert(options.closed and #storage.reasons == 1)
+editor.handler("reason:1", "")
+sheets[#sheets].handler("edit", "")
 local rename = sheets[#sheets]
 assert(rename.spec.items[1].text == "Spam acc")
 rename.handler("save", "") -- nothing typed: stays open
@@ -173,14 +178,16 @@ assert(not rename.closed)
 rename.handler("rename_text", "Spam account")
 rename.handler("save", "")
 assert(rename.closed and storage.reasons[1].text == "Spam account")
-editor.handler("pick_duration:1", "")
+editor.handler("reason:1", "")
+sheets[#sheets].handler("duration", "")
 local picker = sheets[#sheets]
 picker.handler("duration:7", "") -- Previous 3 days
 assert(picker.closed)
 editor.handler("pick:9", "") -- unknown actions are ignored
 assert(#storage.reasons == 1)
 assert(storage.reasons[1].text == "Spam account" and storage.reasons[1].delete_seconds == 259200)
-assert(find_action(editor.spec.items, "pick_duration:1").label == "DURATION_3_DAYS")
+assert(has_text(editor.spec.items, "DELETES:DURATION_3_DAYS"))
+assert(editor.spec.items[1].type == "row" and editor.spec.items[1].action == "reason:1", "each reason is one top-level row")
 
 -- Reopening shows saved reasons as text (Discord's renderer never pre-fills inputs).
 editor.handler("closed", "")

@@ -2,17 +2,18 @@ local t = astral.i18n.t
 
 local BATCH_SIZE = 100
 local SCAN_LIMIT = 200
-local GUILDS_PER_TICK = 4
 local ENTRIES_PER_TICK = 1000
+local MAX_RETRIES = 3
 local VIEW_CHANNEL = 0x400
 local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
 local RAIL_BUTTON_BACKGROUND = 0x33FFFFFF
--- Channel types that hold messages: text, voice, announcement, threads, stage.
+-- What Vencord's ReadAllNotificationsButton acks: text-like channels, voice channels (their
+-- text chat) and threads. Types: text, voice, announcement, the three thread types, stage.
 local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true }
 
 -- Newest message id seen per channel since Discord started, so channels that got messages
--- after the on-device store was last written are still marked up to their latest message.
+-- after Discord's API answered are still marked up to their latest message.
 local latest = {}
 local running = false
 
@@ -46,20 +47,41 @@ local function is_id(value)
 	return type(value) == "string" and value:match("^%d+$") ~= nil
 end
 
-local function add_target(targets, channel)
-	if type(channel) ~= "table" or not is_id(channel.id) or not is_id(channel.last_message_id) then
-		return
+local function decoded(response)
+	if type(response) ~= "table" then
+		return nil
 	end
-	if channel.type ~= nil and not MESSAGE_TYPES[channel.type] then
-		return
+	if type(response.body) == "table" then
+		return response.body
 	end
-	if newer(channel.last_message_id, targets[channel.id]) then
-		targets[channel.id] = channel.last_message_id
-	end
+	local ok, value = pcall(astral.json.decode, response.body or "")
+	return ok and value or nil
 end
 
--- Every server you're in: Discord's server list when astral has it, else the stored servers.
-local function guild_ids()
+local function retry_delay(response)
+	local body = decoded(response)
+	local seconds = type(body) == "table" and tonumber(body.retry_after) or 2
+	return math.floor(math.max(seconds, 0.5) * 1000)
+end
+
+-- GETs a Discord API path as the signed-in account, waiting out rate limits, then calls
+-- `done(decoded_body_or_nil)`.
+local function get(path, done, retries)
+	retries = retries or 0
+	astral.discord.request({ method = "GET", path = path }, safely(function(response)
+		local status = type(response) == "table" and response.status or 0
+		if status == 429 and retries < MAX_RETRIES then
+			astral.time.after(retry_delay(response), safely(function()
+				get(path, done, retries + 1)
+			end))
+			return
+		end
+		done(type(response) == "table" and response.ok and decoded(response) or nil)
+	end))
+end
+
+-- Servers from astral's cache, used only when Discord's API doesn't answer.
+local function cached_guild_ids()
 	local ids = {}
 	if type(astral.discord.guilds) == "function" then
 		for _, guild in ipairs(astral.discord.guilds() or {}) do
@@ -67,7 +89,9 @@ local function guild_ids()
 				ids[#ids + 1] = guild.id
 			end
 		end
-		return ids
+		if #ids > 0 then
+			return ids
+		end
 	end
 	for _, row in ipairs(astral.discord.stored_scan("guilds", "", SCAN_LIMIT) or {}) do
 		local guild = type(row) == "table" and row.value or nil
@@ -77,6 +101,19 @@ local function guild_ids()
 		end
 	end
 	return ids
+end
+
+-- Every server you're in, as Discord lists them (Vencord reads GuildStore for this).
+local function load_guild_ids(done)
+	get("/users/@me/guilds?limit=200", function(guilds)
+		local ids = {}
+		for _, guild in ipairs(type(guilds) == "table" and guilds or {}) do
+			if type(guild) == "table" and is_id(guild.id) then
+				ids[#ids + 1] = guild.id
+			end
+		end
+		done(#ids > 0 and ids or cached_guild_ids())
+	end)
 end
 
 local function can_view(guild_id, channel_id)
@@ -89,68 +126,55 @@ local function can_view(guild_id, channel_id)
 	return bits == nil or (bits & VIEW_CHANNEL) ~= 0
 end
 
+local function add_target(targets, guild_id, channel)
+	if type(channel) ~= "table" or not is_id(channel.id) or not is_id(channel.last_message_id) then
+		return
+	end
+	if channel.type ~= nil and not MESSAGE_TYPES[channel.type] then
+		return
+	end
+	if not can_view(guild_id, channel.id) then
+		return
+	end
+	if newer(channel.last_message_id, targets[channel.id]) then
+		targets[channel.id] = channel.last_message_id
+	end
+end
+
+-- Calls `done(targets, server_count)` with channel id -> newest message id, asking Discord
+-- for each server's channels in turn (Vencord reads GuildChannelStore for this). One server
+-- per callback keeps every step well inside astral's instruction budget.
+local function collect(done)
+	local targets = {}
+	load_guild_ids(function(guild_ids)
+		local index = 0
+		local function next_guild()
+			index = index + 1
+			local guild_id = guild_ids[index]
+			if not guild_id then
+				for channel_id, message_id in pairs(latest) do
+					if newer(message_id, targets[channel_id]) then
+						targets[channel_id] = message_id
+					end
+				end
+				done(targets, #guild_ids)
+				return
+			end
+			get("/guilds/" .. guild_id .. "/channels", function(channels)
+				for _, channel in ipairs(type(channels) == "table" and channels or {}) do
+					add_target(targets, guild_id, channel)
+				end
+				next_guild()
+			end)
+		end
+		next_guild()
+	end)
+end
+
 -- Each astral callback may run only so many Lua instructions, so long jobs do a slice of
 -- work per tick and continue on a timer, which starts a fresh budget.
 local function next_tick(step)
 	astral.time.after(1, safely(step))
-end
-
--- Calls `done(targets, server_count)` with channel id -> newest message id for every server.
-local function collect(done)
-	local targets = {}
-	local crowded = {}
-	local guilds = guild_ids()
-	local position = 1
-	local fetch
-
-	local function scan()
-		local stop = math.min(position + GUILDS_PER_TICK - 1, #guilds)
-		for index = position, stop do
-			local guild_id = guilds[index]
-			local rows = astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}
-			for _index, row in ipairs(rows) do
-				add_target(targets, type(row) == "table" and row.value or nil)
-			end
-			if #rows >= SCAN_LIMIT then
-				crowded[#crowded + 1] = guild_id
-			end
-		end
-		position = stop + 1
-		if position <= #guilds then
-			next_tick(scan)
-			return
-		end
-		for channel_id, entry in pairs(latest) do
-			if newer(entry, targets[channel_id]) then
-				targets[channel_id] = entry
-			end
-		end
-		fetch(1)
-	end
-
-	-- The store can only list 200 channels per server; ask Discord for the rest.
-	fetch = function(index)
-		local guild_id = crowded[index]
-		if not guild_id then
-			done(targets, #guilds)
-			return
-		end
-		astral.discord.request({ method = "GET", path = "/guilds/" .. guild_id .. "/channels" }, safely(function(response)
-			local ok, channels = false, nil
-			if type(response) == "table" and response.ok then
-				ok, channels = pcall(astral.json.decode, response.body or "")
-			end
-			if ok and type(channels) == "table" then
-				for _, channel in ipairs(channels) do
-					if type(channel) == "table" and is_id(channel.id) and can_view(guild_id, channel.id) then
-						add_target(targets, channel)
-					end
-				end
-			end
-			fetch(index + 1)
-		end))
-	end
-	scan()
 end
 
 -- Turns the channel map into read states for ack-bulk, a slice per tick.
@@ -172,16 +196,17 @@ local function to_list(targets, done)
 	step()
 end
 
--- Acks `list` 100 channels at a time, waiting out rate limits, then calls `done(failed_batches)`.
+-- Sends `list` to ack-bulk (what Discord's own BULK_ACK, which Vencord dispatches, sends)
+-- 100 at a time. Rate limits are waited out; a rejected batch is split in half and retried,
+-- so one channel Discord refuses doesn't keep the rest unread. Calls `done(failed_channels)`.
 local function ack(list, done)
 	local failed = 0
-	local function send(offset, retries)
-		if offset > #list then
-			done(failed)
-			return
-		end
+	local queue = { { 1, #list } }
+	local advance
+
+	local function send(first, last, retries)
 		local batch = {}
-		for index = offset, math.min(offset + BATCH_SIZE - 1, #list) do
+		for index = first, last do
 			batch[#batch + 1] = list[index]
 		end
 		astral.discord.request({
@@ -190,21 +215,42 @@ local function ack(list, done)
 			body = { read_states = batch },
 		}, safely(function(response)
 			local status = type(response) == "table" and response.status or 0
-			if status == 429 and retries < 3 then
-				local ok, body = pcall(astral.json.decode, response.body or "")
-				local wait = ok and type(body) == "table" and tonumber(body.retry_after) or 2
-				astral.time.after(math.floor(math.max(wait, 0.5) * 1000), safely(function()
-					send(offset, retries + 1)
+			if status == 429 and retries < MAX_RETRIES then
+				astral.time.after(retry_delay(response), safely(function()
+					send(first, last, retries + 1)
 				end))
 				return
 			end
 			if not (type(response) == "table" and response.ok) then
-				failed = failed + 1
+				if status >= 400 and status < 500 and last > first then
+					local middle = (first + last) // 2
+					table.insert(queue, 1, { middle + 1, last })
+					table.insert(queue, 1, { first, middle })
+				else
+					failed = failed + (last - first + 1)
+				end
 			end
-			send(offset + BATCH_SIZE, 0)
+			advance()
 		end))
 	end
-	send(1, 0)
+
+	advance = function()
+		local range = queue[1]
+		if not range then
+			done(failed)
+			return
+		end
+		local first = range[1]
+		local last = math.min(range[2], first + BATCH_SIZE - 1)
+		if last == range[2] then
+			table.remove(queue, 1)
+		else
+			range[1] = last + 1
+		end
+		send(first, last, 0)
+	end
+
+	advance()
 end
 
 local mark_all = safely(function()
@@ -213,7 +259,7 @@ local mark_all = safely(function()
 		return
 	end
 	running = true
-	astral.ui.toast(t("TITLE"), t("WORKING"))
+	astral.ui.toast(t("TITLE"), t("FINDING"))
 	collect(function(targets, servers)
 		to_list(targets, function(list)
 			if #list == 0 then
@@ -221,6 +267,7 @@ local mark_all = safely(function()
 				astral.ui.toast(t("TITLE"), t("NOTHING"))
 				return
 			end
+			astral.ui.toast(t("TITLE"), t("MARKING", { channels = #list, servers = servers }))
 			ack(list, function(failed)
 				running = false
 				if failed > 0 then
@@ -238,10 +285,9 @@ local ask_and_mark = safely(function()
 		mark_all()
 		return
 	end
-	local servers = #guild_ids()
 	astral.ui.confirm({
 		title = t("CONFIRM_TITLE"),
-		message = t("CONFIRM_BODY", { servers = servers }),
+		message = t("CONFIRM_BODY"),
 		confirm = t("CONFIRM_BUTTON"),
 		cancel = t("CANCEL"),
 	}, safely(function(accepted)

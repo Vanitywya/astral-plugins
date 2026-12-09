@@ -154,7 +154,7 @@ end
 
 astral = {
 	InsertNodeType = { View = "view", Image = "image", Text = "text" },
-	InsertPosition = { Start = "start" },
+	InsertPosition = { Start = "start", End = "end" },
 	Justify = { Center = "center" },
 	Align = { Center = "center" },
 	Event = { Gateway = "gateway" },
@@ -263,8 +263,7 @@ assert(#inserts == 0 and notices.railStatus == "RAIL_WAITING", "no button until 
 -- The server list: column(40) > list(50) > [dm(51), separator(52), wrap(53)>icon 101,
 -- wrap(54)>icon 102, folder(60) > folder list(61) > [wrap(62)>icon 103, wrap(63)>icon 104,
 -- wrap(64)>icon 105]]. The folder holds more icons than the top level, so a simple vote
--- would pick it. Discord hit-tests inside the list itself, so the button belongs in the
--- column around it (40), never in the list (50).
+-- would pick it.
 nodes[30] = { id = 30, type = "view", children = { 40 } }
 nodes[40] = { id = 40, type = "view", parent = 30, children = { 50 } }
 nodes[50] = { id = 50, type = "list", parent = 40, children = { 51, 52, 53, 54, 60 } }
@@ -285,21 +284,22 @@ for _, icon in ipairs({ 103, 104, 105, 101, 102 }) do
 end
 assert(#inserts == 0, "the search waits for the list to finish drawing")
 flush()
-assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^^")
-assert(notices.railStatus == "RAIL_FOUND:5@3")
+assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^")
+assert(notices.railStatus == "RAIL_FOUND:5@2")
 
--- Only the column around the list gets the button: not the list, nor what ^^^ from a
--- foldered icon lands on.
-local button = insert.build({ node = 40 })
-assert(button.action == "mark_all" and button.position == "start" and button.children[1].text == "RAIL_BUTTON")
-assert(insert.build({ node = 50 }) == nil, "never inside the scrolling list")
-assert(insert.build({ node = 60 }) == nil and insert.build({ node = 61 }) == nil and insert.build({}) == nil)
+-- Only the list gets the button: not what ^^ from a foldered icon lands on. It floats
+-- (absolute, added last so it draws on top) and takes no room, so no icon moves and taps
+-- land where Discord expects.
+local button = insert.build({ node = 50 })
+assert(button.action == "mark_all" and button.children[1].text == "RAIL_BUTTON")
+assert(button.absolute == true and button.position == "end" and button.fill == true, "floating, no layout room")
+assert(insert.build({ node = 40 }) == nil and insert.build({ node = 60 }) == nil)
+assert(insert.build({ node = 61 }) == nil and insert.build({}) == nil)
 settings.showButton = false
-assert(insert.build({ node = 40 }) == nil)
+assert(insert.build({ node = 50 }) == nil)
 settings.showButton = nil
 
--- Once found, redraws don't search again; when Discord rebuilds the list inside the same
--- column, the button stays in the column.
+-- Once found, redraws don't search again; a list Discord rebuilds is found again.
 patch({ node = 101 })
 flush()
 assert(#inserts == 1)
@@ -310,8 +310,8 @@ nodes[53].parent, nodes[54].parent = 70, 70
 patch({ node = 101 })
 patch({ node = 102 })
 flush()
-assert(#inserts == 1, "same column: no second insert")
-assert(insert.build({ node = 40 }) ~= nil and insert.build({ node = 70 }) == nil)
+assert(#inserts == 1, "same depth: no second insert")
+assert(insert.build({ node = 70 }) ~= nil and insert.build({ node = 50 }) == nil)
 
 -- Servers 10 and 20. The on-device cache knows channel 100 (an older last message) and 105
 -- (camelCase fields); Discord's API knows the rest. 10 also has a category (4), a channel with
@@ -532,20 +532,5 @@ command.execute({}, {})
 assert(#gets == 2 and #dispatched >= 2, "a later tap acks again right away")
 silent["/users/@me/guilds?limit=200"] = nil
 flush(20000)
-
--- No scrolling list above the icons: the button stays out rather than break taps.
-fresh_plugin()
-local before_unsafe = #inserts
-nodes = {}
-nodes[90] = { id = 90, type = "view", children = { 91, 92 } }
-nodes[91] = { id = 91, type = "view", parent = 90, children = { 201 } }
-nodes[92] = { id = 92, type = "view", parent = 90, children = { 202 } }
-nodes[201] = { id = 201, parent = 91, identifier = "navigation.server:201", children = {} }
-nodes[202] = { id = 202, parent = 92, identifier = "navigation.server:202", children = {} }
-patch({ node = 201 })
-patch({ node = 202 })
-flush()
-assert(#inserts == before_unsafe, "no insert without a list")
-assert(notices.railStatus == "RAIL_UNSAFE:view(2)", notices.railStatus)
 
 print("markallasread ok")

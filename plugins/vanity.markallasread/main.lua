@@ -10,6 +10,8 @@ local DOUBLE_TAP_MS = 1500
 local VIEW_CHANNEL = 0x400
 local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
+local MAX_LIST_CLIMB = 8
+local SCROLLING_TYPES = { list = true, scroll = true }
 local RAIL_BUTTON_BACKGROUND = 0x33FFFFFF
 -- What Vencord's ReadAllNotificationsButton acks: text-like channels, voice channels (their
 -- text chat) and threads. Types: text, voice, announcement, the three thread types, stage.
@@ -396,10 +398,10 @@ end
 -- The "Read all" button at the top of the server list.
 --
 -- Every server icon in the list has the accessibility id "navigation.server:<id>". The
--- list itself has no id, so the plugin watches the icons and takes their lowest common
--- ancestor as the list. An insert walks up that many levels ("^" per level) from every
--- icon; astral adds
--- nodes once per view it lands on, and build() only answers for the list, so icons inside
+-- list itself has no id, so the plugin watches the icons, takes their lowest common
+-- ancestor, climbs to the scrolling list holding it and uses the view around that list.
+-- An insert walks up that many levels ("^" per level) from every icon; astral adds nodes
+-- once per view it lands on, and build() only answers for that view, so icons inside
 -- folders (which land somewhere else) add nothing.
 
 local rail = { node = nil, depth = nil, servers = 0 }
@@ -493,10 +495,31 @@ local function discover_rail()
 		set_status(t("RAIL_NOT_FOUND"))
 		return
 	end
-	rail.node, rail.depth, rail.servers = best_id, best.depth, best.count
-	register_depth(best.depth)
-	set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
-	astral.ui.refresh()
+	-- Discord lays out and hit-tests the icons inside its scrolling list itself, so adding a
+	-- view inside the list shifts the icons on screen but not where taps land. The button
+	-- goes into the view holding the list instead, above it, so the list moves as a whole.
+	local current = astral.ui.node(best_id)
+	local depth = best.depth
+	local chain = {}
+	for _ = 1, MAX_LIST_CLIMB do
+		if not current then
+			break
+		end
+		chain[#chain + 1] = tostring(current.type or "?") .. "(" .. #(current.children or {}) .. ")"
+		local parent = current.parent and astral.ui.node(current.parent)
+		if SCROLLING_TYPES[current.type] and parent then
+			rail.node, rail.depth, rail.servers = parent.id, depth + 1, best.count
+			register_depth(depth + 1)
+			set_status(t("RAIL_FOUND", { servers = best.count, depth = depth + 1 }))
+			astral.ui.refresh()
+			return
+		end
+		current = parent
+		depth = depth + 1
+	end
+	-- No scrolling view found: adding the button anywhere inside the list would break taps,
+	-- so it stays out, and the status shows what was found for a fix.
+	set_status(t("RAIL_UNSAFE", { chain = table.concat(chain, " > ") }))
 end
 
 set_status(t("RAIL_WAITING"))

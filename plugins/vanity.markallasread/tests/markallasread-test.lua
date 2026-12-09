@@ -29,6 +29,7 @@ astral = {
 		t = function(key, data)
 			if data and data.channels then return key .. ":" .. data.channels .. "/" .. data.servers end
 			if data and data.failed then return key .. ":" .. data.failed end
+			if data and data.message then return key .. ":" .. data.message end
 			if data and data.depth then return key .. ":" .. data.servers .. "@" .. data.depth end
 			if data and data.servers then return key .. ":" .. data.servers end
 			return key

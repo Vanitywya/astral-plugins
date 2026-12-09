@@ -14,6 +14,18 @@ local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = 
 local latest = {}
 local running = false
 
+-- An error inside an astral callback stops the whole plugin (and removes its button), so
+-- every entry point reports errors as a toast instead and leaves the plugin running.
+local function safely(callback)
+	return function(...)
+		local ok, problem = pcall(callback, ...)
+		if not ok then
+			running = false
+			pcall(astral.ui.toast, t("TITLE"), t("ERROR", { message = tostring(problem) }))
+		end
+	end
+end
+
 -- Only APIs and constants older astral builds have are used here (no astral.snowflake,
 -- astral.DispatchType or astral.discord.guilds required).
 
@@ -102,7 +114,7 @@ local function collect(done)
 			done(targets, #guilds)
 			return
 		end
-		astral.discord.request({ method = "GET", path = "/guilds/" .. guild_id .. "/channels" }, function(response)
+		astral.discord.request({ method = "GET", path = "/guilds/" .. guild_id .. "/channels" }, safely(function(response)
 			local ok, channels = false, nil
 			if type(response) == "table" and response.ok then
 				ok, channels = pcall(astral.json.decode, response.body or "")
@@ -115,7 +127,7 @@ local function collect(done)
 				end
 			end
 			fetch(index + 1)
-		end)
+		end))
 	end
 	fetch(1)
 end
@@ -147,26 +159,26 @@ local function ack(list, done)
 			method = "POST",
 			path = "/read-states/ack-bulk",
 			body = { read_states = batch },
-		}, function(response)
+		}, safely(function(response)
 			local status = type(response) == "table" and response.status or 0
 			if status == 429 and retries < 3 then
 				local ok, body = pcall(astral.json.decode, response.body or "")
 				local wait = ok and type(body) == "table" and tonumber(body.retry_after) or 2
-				astral.time.after(math.floor(math.max(wait, 0.5) * 1000), function()
+				astral.time.after(math.floor(math.max(wait, 0.5) * 1000), safely(function()
 					send(offset, retries + 1)
-				end)
+				end))
 				return
 			end
 			if not (type(response) == "table" and response.ok) then
 				failed = failed + 1
 			end
 			send(offset + BATCH_SIZE, 0)
-		end)
+		end))
 	end
 	send(1, 0)
 end
 
-local function mark_all()
+local mark_all = safely(function()
 	if running then
 		astral.ui.toast(t("TITLE"), t("ALREADY_RUNNING"))
 		return
@@ -189,9 +201,9 @@ local function mark_all()
 			end
 		end)
 	end)
-end
+end)
 
-local function ask_and_mark()
+local ask_and_mark = safely(function()
 	if astral.settings.get("confirm", true) ~= true then
 		mark_all()
 		return
@@ -202,12 +214,12 @@ local function ask_and_mark()
 		message = t("CONFIRM_BODY", { servers = servers }),
 		confirm = t("CONFIRM_BUTTON"),
 		cancel = t("CANCEL"),
-	}, function(accepted)
+	}, safely(function(accepted)
 		if accepted then
 			mark_all()
 		end
-	end)
-end
+	end))
+end)
 
 local section = astral.settings.section(t("SECTION"))
 section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON_SUBTITLE") })
@@ -325,18 +337,17 @@ end
 
 set_status(t("RAIL_WAITING"))
 
-astral.ui.patch(SERVER_ICON, function(target)
+astral.ui.patch(SERVER_ICON, safely(function(target)
 	local id = type(target) == "table" and target.node or nil
 	if id and not rail_alive() then
 		seen_icons[id] = true
 		if not discovering then
 			discovering = true
 			-- Let the whole list draw first, and keep registering out of the patch callback.
-			astral.time.after(300, discover_rail)
+			astral.time.after(300, safely(discover_rail))
 		end
 	end
-	return nil
-end)
+end))
 
 astral.commands.register({
 	name = "markallread",

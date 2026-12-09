@@ -13,6 +13,10 @@ local SERVER_ICON = "navigation.server:"
 local MAX_RAIL_DEPTH = 8
 local MAX_TOP_ITEMS = 4
 local RAIL_BUTTON_BACKGROUND = 0xF02B2D31
+-- Under the Messages icon: points from the top of the Messages item (Discord's 48 point
+-- icon plus the space above it), adjustable in settings.
+local DEFAULT_OFFSET = 60
+local MAX_OFFSET = 64
 -- Channels a read state applies to, as in Vencord's ReadAllNotificationsButton: text,
 -- voice (its text chat), announcement, the three thread types and stage. Categories,
 -- forums and the like are left out.
@@ -383,12 +387,23 @@ section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON
 section:switch("confirm", t("CONFIRM_SETTING"), false, { subtitle = t("CONFIRM_SETTING_SUBTITLE") })
 section:button("markNow", t("MARK_NOW"), ask_and_mark, { subtitle = t("MARK_NOW_SUBTITLE") })
 section:choice("buttonPlace", t("PLACE"), {
-	astral.settings.option("between", t("PLACE_BETWEEN")),
-	astral.settings.option("top", t("PLACE_TOP")),
+	astral.settings.option("under", t("PLACE_UNDER")),
 	astral.settings.option("bottom", t("PLACE_BOTTOM")),
-}, "between", t("PLACE_SUBTITLE"))
+}, "under", t("PLACE_SUBTITLE"))
+if type(astral.settings.number) == "function" then
+	astral.settings.number("buttonOffset", t("OFFSET"), {
+		min = 0,
+		max = MAX_OFFSET,
+		step = 1,
+		default = DEFAULT_OFFSET,
+		subtitle = t("OFFSET_SUBTITLE"),
+	})
+end
 if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
+	astral.settings.on_change("buttonOffset", function()
+		astral.ui.refresh()
+	end)
 end
 
 -- The "Read all" button at the top of the server list.
@@ -432,6 +447,13 @@ local function build_rail_button(target)
 	if type(target) ~= "table" or target.node == nil or target.node ~= rail.node then
 		return nil
 	end
+	-- Margins are left, top, right, bottom. Under Messages the button is pushed down past the
+	-- icon onto the divider and inset to sit centred under it.
+	local margin = 2
+	if rail.under_messages then
+		local offset = math.floor(tonumber(astral.settings.get("buttonOffset", DEFAULT_OFFSET)) or DEFAULT_OFFSET)
+		margin = { 12, math.max(0, math.min(MAX_OFFSET, offset)), 12, 0 }
+	end
 	return {
 		type = astral.InsertNodeType.View,
 		position = rail.position,
@@ -439,7 +461,7 @@ local function build_rail_button(target)
 		fill = true,
 		height = 16,
 		fixed = true,
-		margin = 2,
+		margin = margin,
 		radius = 8,
 		background = RAIL_BUTTON_BACKGROUND,
 		justify = astral.Justify.Center,
@@ -579,7 +601,8 @@ local function discover_rail()
 	end
 	capture_layout(best_id, some_icon)
 	local up = string.rep("^", best.depth)
-	if astral.settings.get("buttonPlace", "between") == "bottom" then
+	rail.under_messages = false
+	if astral.settings.get("buttonPlace", "under") == "bottom" then
 		-- Floats at the end of the list itself, below the last server.
 		rail.node, rail.path, rail.position = best_id, up, astral.InsertPosition.End
 		rail.list, rail.index = nil, nil
@@ -598,9 +621,9 @@ local function discover_rail()
 		tops[#tops + 1] = { node = child, index = index }
 	end
 	if #tops > 0 then
-		-- "Between": the last of them (the divider, an empty gap), so the button covers no icon.
-		-- "Over Messages": the first of them.
-		local chosen = astral.settings.get("buttonPlace", "between") == "top" and tops[1] or tops[#tops]
+		-- The first of them is the Messages button; the button floats inside it, under the icon.
+		local chosen = tops[1]
+		rail.under_messages = true
 		rail.node, rail.list, rail.index = chosen.node, best_id, chosen.index
 		rail.path = up .. ">" .. string.rep("+", chosen.index - 1)
 		rail.position = astral.InsertPosition.End

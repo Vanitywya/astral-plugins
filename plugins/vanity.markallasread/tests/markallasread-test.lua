@@ -10,6 +10,7 @@ local nodes = {}
 local notices = {}
 local switches = {}
 local choices = {}
+local numbers = {}
 local sheets = {}
 local copied = nil
 local timers = 0
@@ -193,6 +194,7 @@ astral = {
 		end,
 		on_change = function() end,
 		option = function(value, title) return { value = value, title = title } end,
+		number = function(key, _title, options) numbers[key] = options end,
 		notice = function(key, _title, options) notices[key] = options.subtitle end,
 	},
 	discord = {
@@ -309,22 +311,29 @@ for _, icon in ipairs({ 103, 104, 105, 101, 102 }) do
 end
 assert(#inserts == 0, "the search waits for the list to finish drawing")
 flush()
--- By default the button floats on the divider (52), the last item above the first server:
--- an empty gap, so it covers neither the Messages icon nor a server. ^^ to the list, then
--- > to its first child and + to the next.
-assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^>+")
+-- The button goes in the Messages item (51), the first item above the servers: ^^ to the
+-- list, then > to its first child.
+assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^>")
 assert(notices.railStatus == "RAIL_FOUND:5@2")
+assert(numbers.buttonOffset and numbers.buttonOffset.default == 60 and numbers.buttonOffset.max == 64)
 
 -- Only that item gets the button. It floats (absolute: no layout room, so no icon moves),
--- added last so it draws on top.
-local button = insert.build({ node = 52 })
+-- added last so it draws on top, pushed down past the icon (margins are left, top, right,
+-- bottom) and inset to sit centred under it.
+local button = insert.build({ node = 51 })
 assert(button.action == "mark_all" and button.children[1].text == "RAIL_BUTTON")
 assert(button.absolute == true and button.position == "end" and button.fill == true, "floating, no layout room")
-assert(button.height <= 16, "fits the gap above the servers")
-assert(insert.build({ node = 50 }) == nil and insert.build({ node = 51 }) == nil)
+assert(type(button.margin) == "table" and button.margin[1] == 12 and button.margin[2] == 60 and button.margin[3] == 12)
+assert(button.height <= 16)
+settings.buttonOffset = 44.7
+assert(insert.build({ node = 51 }).margin[2] == 44, "the height setting moves it")
+settings.buttonOffset = 500
+assert(insert.build({ node = 51 }).margin[2] == 64, "kept within astral's margin range")
+settings.buttonOffset = nil
+assert(insert.build({ node = 50 }) == nil and insert.build({ node = 52 }) == nil)
 assert(insert.build({ node = 61 }) == nil and insert.build({}) == nil)
 settings.showButton = false
-assert(insert.build({ node = 52 }) == nil)
+assert(insert.build({ node = 51 }) == nil)
 settings.showButton = nil
 
 -- Once found, redraws don't search again; a list Discord rebuilds is found again, here with
@@ -338,30 +347,18 @@ nodes[53].parent, nodes[54].parent, nodes[52].parent = 70, 70, 70
 patch({ node = 101 })
 patch({ node = 102 })
 flush()
-assert(#inserts == 2 and insert.selector.path == "^^>", insert.selector.path)
+assert(#inserts == 1 and insert.selector.path == "^^>", "same path: the existing insert is reused")
 assert(insert.build({ node = 52 }) ~= nil and insert.build({ node = 53 }) == nil)
 
--- "Over the Messages button": the first item above the servers.
-settings.buttonPlace = "top"
-fresh_plugin()
-nodes[70] = nil
-nodes[50] = { id = 50, type = "list", parent = 40, children = { 51, 52, 53, 54, 60 } }
-nodes[51] = { id = 51, parent = 50, children = { 55 } }
-nodes[52].parent, nodes[53].parent, nodes[54].parent = 50, 50, 50
-patch({ node = 101 })
-patch({ node = 102 })
-flush()
-assert(insert.selector.path == "^^>" and insert.build({ node = 51 }) ~= nil and insert.build({ node = 52 }) == nil)
-settings.buttonPlace = nil
 
-assert(choices.buttonPlace.default == "between" and choices.buttonPlace.options[2].value == "top" and choices.buttonPlace.options[3].value == "bottom")
+assert(choices.buttonPlace.default == "under" and choices.buttonPlace.options[2].value == "bottom")
 
 -- The layout of the list is captured for the diagnostics sheet and can be copied.
 switches.layout()
 local layout = sheets[#sheets]
 assert(layout.spec.items[2].text:find("(list)", 1, true) and layout.spec.items[2].text:find("id=navigation.server:", 1, true))
 layout.handler("copy")
-assert(copied and copied:find("list #50", 1, true) and copied:find("(list's parent)", 1, true), copied)
+assert(copied and copied:find("list #70", 1, true) and copied:find("(list's parent)", 1, true), copied)
 
 -- "Bottom": the button floats at the end of the list itself.
 settings.buttonPlace = "bottom"

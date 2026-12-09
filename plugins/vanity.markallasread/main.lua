@@ -382,6 +382,10 @@ local section = astral.settings.section(t("SECTION"))
 section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON_SUBTITLE") })
 section:switch("confirm", t("CONFIRM_SETTING"), false, { subtitle = t("CONFIRM_SETTING_SUBTITLE") })
 section:button("markNow", t("MARK_NOW"), ask_and_mark, { subtitle = t("MARK_NOW_SUBTITLE") })
+section:choice("buttonPlace", t("PLACE"), {
+	astral.settings.option("top", t("PLACE_TOP")),
+	astral.settings.option("bottom", t("PLACE_BOTTOM")),
+}, "top", t("PLACE_SUBTITLE"))
 if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
 end
@@ -471,12 +475,68 @@ local function holds_server(id, depth)
 	return false
 end
 
+-- Layout capture for the diagnostics sheet: how the top of the server list is built.
+local MAX_LAYOUT_LINES = 160
+local layout_dump = ""
+
+local function describe(node, depth)
+	return string.rep("  ", depth) .. tostring(node.type or "?")
+		.. " #" .. tostring(node.id)
+		.. " id=" .. tostring(node.identifier or "")
+		.. " label=" .. tostring(node.label or "")
+		.. " text=" .. tostring(node.text or "")
+		.. " children=" .. #(node.children or {})
+end
+
+local function dump_tree(id, depth, max_depth, lines)
+	local node = astral.ui.node(id)
+	if not node or #lines >= MAX_LAYOUT_LINES then
+		return
+	end
+	lines[#lines + 1] = describe(node, depth)
+	if depth >= max_depth then
+		return
+	end
+	for _, child in ipairs(node.children or {}) do
+		dump_tree(child, depth + 1, max_depth, lines)
+	end
+end
+
+local function capture_layout(list_id, icon_id)
+	local lines = { "-- from a server icon up:" }
+	local current = icon_id and astral.ui.node(icon_id)
+	for depth = 0, 12 do
+		if not current then
+			break
+		end
+		lines[#lines + 1] = describe(current, depth)
+		current = current.parent and astral.ui.node(current.parent)
+	end
+	lines[#lines + 1] = "-- the list and its first items:"
+	local list = astral.ui.node(list_id)
+	local parent = list and list.parent and astral.ui.node(list.parent)
+	if parent then
+		lines[#lines + 1] = describe(parent, 0) .. "  (list's parent)"
+	end
+	if list then
+		lines[#lines + 1] = describe(list, 1) .. "  (list)"
+		for index, child in ipairs(list.children or {}) do
+			if index > MAX_TOP_ITEMS then
+				break
+			end
+			dump_tree(child, 2, 6, lines)
+		end
+	end
+	layout_dump = table.concat(lines, "\n")
+end
+
 local function discover_rail()
 	discovering = false
 	if rail_alive() then
 		seen_icons = {}
 		return
 	end
+	local some_icon = next(seen_icons)
 	-- For every view above the icons: how many icons sit under it, and how close the
 	-- nearest one is. The list is the closest view holding the most icons (their lowest
 	-- common ancestor), so a folder, which holds only some of them, never wins.
@@ -507,7 +567,16 @@ local function discover_rail()
 		set_status(t("RAIL_NOT_FOUND"))
 		return
 	end
+	capture_layout(best_id, some_icon)
 	local up = string.rep("^", best.depth)
+	if astral.settings.get("buttonPlace", "top") == "bottom" then
+		-- Floats at the end of the list itself, below the last server.
+		rail.node, rail.path, rail.position = best_id, up, astral.InsertPosition.End
+		register_path(rail.path)
+		set_status(t("RAIL_FOUND_BOTTOM", { servers = best.count, depth = best.depth }))
+		astral.ui.refresh()
+		return
+	end
 	local list = astral.ui.node(best_id)
 	for index, child in ipairs(list and list.children or {}) do
 		if index > MAX_TOP_ITEMS then
@@ -531,6 +600,34 @@ local function discover_rail()
 end
 
 set_status(t("RAIL_WAITING"))
+
+-- A new position applies the next time the server list is drawn.
+if type(astral.settings.on_change) == "function" then
+	astral.settings.on_change("buttonPlace", function()
+		rail.node = nil
+		astral.ui.refresh()
+	end)
+end
+local function open_layout()
+	local text = layout_dump ~= "" and layout_dump or t("LAYOUT_NOT_SEEN")
+	local build = astral.ui.build
+	astral.ui.sheet({
+		title = t("LAYOUT_TITLE"),
+		expanded = true,
+		items = {
+			build.text(t("LAYOUT_ABOUT")),
+			build.code(text, { fill = true }),
+			build.buttons({ { label = t("LAYOUT_COPY"), action = "copy" } }),
+		},
+	}, safely(function(action)
+		if action == "copy" and type(astral.ui.copy) == "function" then
+			astral.ui.copy(text:sub(1, 16000))
+			astral.ui.toast(t("TITLE"), t("LAYOUT_COPIED"))
+		end
+	end))
+end
+
+section:button("layout", t("LAYOUT_TITLE"), safely(open_layout), { subtitle = t("LAYOUT_SUBTITLE") })
 
 astral.ui.patch(SERVER_ICON, safely(function(target)
 	local id = type(target) == "table" and target.node or nil

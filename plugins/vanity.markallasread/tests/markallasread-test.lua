@@ -9,6 +9,9 @@ local inserts = {}
 local nodes = {}
 local notices = {}
 local switches = {}
+local choices = {}
+local sheets = {}
+local copied = nil
 local timers = 0
 local tasks = {}
 local sequence = 0
@@ -179,6 +182,9 @@ astral = {
 			return {
 				switch = function(_self, key, _title, default) switches[key] = default end,
 				button = function(_self, key, _title, callback) switches[key] = wrap(callback) end,
+				choice = function(_self, key, _title, options, default)
+					choices[key] = { options = options, default = default }
+				end,
 			}
 		end,
 		get = function(key, fallback)
@@ -186,6 +192,7 @@ astral = {
 			return settings[key]
 		end,
 		on_change = function() end,
+		option = function(value, title) return { value = value, title = title } end,
 		notice = function(key, _title, options) notices[key] = options.subtitle end,
 	},
 	discord = {
@@ -242,6 +249,17 @@ astral = {
 		patch = function(selector, callback) assert(selector == "navigation.server:"); patch = wrap(callback) end,
 		node = function(id) return nodes[id] end,
 		refresh = function() end,
+		copy = function(text) copied = text end,
+		sheet = function(spec, handler)
+			local handle = { spec = spec, handler = wrap(handler) }
+			sheets[#sheets + 1] = handle
+			return handle
+		end,
+		build = {
+			text = function(text) return { type = "text", text = text } end,
+			code = function(text) return { type = "code", text = text } end,
+			buttons = function(entries) return { type = "buttons", buttons = entries } end,
+		},
 	},
 	commands = { register = function(spec)
 		command = { name = spec.name, description = spec.description, execute = wrap(spec.execute) }
@@ -320,6 +338,31 @@ patch({ node = 102 })
 flush()
 assert(#inserts == 2 and insert.selector.path == "^^>+", insert.selector.path)
 assert(insert.build({ node = 52 }) ~= nil and insert.build({ node = 53 }) == nil)
+
+assert(choices.buttonPlace.default == "top" and choices.buttonPlace.options[2].value == "bottom")
+
+-- The layout of the list is captured for the diagnostics sheet and can be copied.
+switches.layout()
+local layout = sheets[#sheets]
+assert(layout.spec.items[2].text:find("(list)", 1, true) and layout.spec.items[2].text:find("id=navigation.server:", 1, true))
+layout.handler("copy")
+assert(copied and copied:find("list #70", 1, true) and copied:find("(list's parent)", 1, true), copied)
+
+-- "Bottom": the button floats at the end of the list itself.
+settings.buttonPlace = "bottom"
+fresh_plugin()
+nodes[80] = { id = 80, type = "list", children = { 81, 82 } }
+nodes[81] = { id = 81, parent = 80, children = { 201 } }
+nodes[82] = { id = 82, parent = 80, children = { 202 } }
+nodes[201] = { id = 201, parent = 81, identifier = "navigation.server:201", children = {} }
+nodes[202] = { id = 202, parent = 82, identifier = "navigation.server:202", children = {} }
+patch({ node = 201 })
+patch({ node = 202 })
+flush()
+assert(insert.selector.path == "^^" and notices.railStatus == "RAIL_FOUND_BOTTOM:2@2")
+local bottom = insert.build({ node = 80 })
+assert(bottom and bottom.position == "end" and bottom.absolute == true)
+settings.buttonPlace = nil
 
 -- A list with only servers at the top: the button floats at the start of the list.
 fresh_plugin()

@@ -11,9 +11,9 @@ authors = [{ name = "Vanity", id = "1288283101402763326" }]
 [[plugins]]
 id = "vanity.markallasread"
 name = "MarkAllAsRead"
-version = "0.0.2"
+version = "0.0.3"
 min_api_version = "0.1.49"
-description = "Adds a button beside Notifications that marks every channel in every server you're in as read."
+description = "Adds a Read all button to the top of your server list that marks every channel in every server as read."
 icon = "ChatCheckIcon"
 base = "plugins/vanity.markallasread/"
 authors = [{ name = "Vanity", id = "1288283101402763326" }]

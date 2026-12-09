@@ -3,8 +3,9 @@ local t = astral.i18n.t
 local BATCH_SIZE = 100
 local SCAN_LIMIT = 200
 local VIEW_CHANNEL = 0x400
-local BELL = "you_bar_notifications_button"
-local ICON = "res://ic_mana_double_checkmark"
+local SERVER_ICON = "navigation.server:"
+local MAX_RAIL_DEPTH = 8
+local RAIL_BUTTON_BACKGROUND = 0x33FFFFFF
 -- Channel types that hold messages: text, voice, announcement, threads, stage.
 local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true }
 
@@ -216,28 +217,125 @@ if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
 end
 
-astral.ui.insert({ id = BELL, path = "^" }, function()
+-- The "Read all" button at the top of the server list.
+--
+-- Every server icon in the list has the accessibility id "navigation.server:<id>". The
+-- list itself has no id, so the plugin watches the icons and takes their lowest common
+-- ancestor as the list. An insert walks up that many levels ("^" per level) from every
+-- icon; astral adds
+-- nodes once per view it lands on, and build() only answers for the list, so icons inside
+-- folders (which land somewhere else) add nothing.
+
+local rail = { node = nil, depth = nil, servers = 0 }
+local seen_icons = {}
+local discovering = false
+local registered_depths = {}
+
+local function rail_alive()
+	return rail.node ~= nil and astral.ui.node(rail.node) ~= nil
+end
+
+local function set_status(text)
+	if type(astral.settings.notice) == "function" then
+		astral.settings.notice("railStatus", t("RAIL_STATUS"), { subtitle = text })
+	end
+end
+
+local function build_rail_button(target)
 	if astral.settings.get("showButton", true) ~= true then
+		return nil
+	end
+	if type(target) ~= "table" or target.node == nil or target.node ~= rail.node then
 		return nil
 	end
 	return {
 		type = astral.InsertNodeType.View,
 		position = astral.InsertPosition.Start,
-		width = 36,
-		height = 36,
+		width = 48,
+		height = 24,
 		fixed = true,
+		margin = 6,
+		radius = 12,
+		background = RAIL_BUTTON_BACKGROUND,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,
 		action = "mark_all",
 		label = t("BUTTON_LABEL"),
 		children = {
-			{ type = astral.InsertNodeType.Image, icon = ICON, width = 22, height = 22, color = "text" },
+			{ type = astral.InsertNodeType.Text, text = t("RAIL_BUTTON"), size = 10, bold = true, color = "text" },
 		},
 	}
-end, function(_node, action)
+end
+
+local function on_rail_press(_node, action)
 	if action == "mark_all" then
 		ask_and_mark()
 	end
+end
+
+local function register_depth(depth)
+	if registered_depths[depth] then
+		return
+	end
+	registered_depths[depth] = true
+	astral.ui.insert({ id = SERVER_ICON, path = string.rep("^", depth) }, build_rail_button, on_rail_press)
+end
+
+local function discover_rail()
+	discovering = false
+	if rail_alive() then
+		seen_icons = {}
+		return
+	end
+	-- For every view above the icons: how many icons sit under it, and how close the
+	-- nearest one is. The list is the closest view holding the most icons (their lowest
+	-- common ancestor), so a folder, which holds only some of them, never wins.
+	local above = {}
+	for icon_id in pairs(seen_icons) do
+		local current = astral.ui.node(icon_id)
+		for depth = 1, MAX_RAIL_DEPTH do
+			local parent = current and current.parent and astral.ui.node(current.parent)
+			if not parent then
+				break
+			end
+			local entry = above[parent.id] or { count = 0, depth = depth }
+			entry.count = entry.count + 1
+			entry.depth = math.min(entry.depth, depth)
+			above[parent.id] = entry
+			current = parent
+		end
+	end
+	seen_icons = {}
+	local best_id, best = nil, nil
+	for id, entry in pairs(above) do
+		if entry.count >= 2 and (not best or entry.count > best.count
+			or (entry.count == best.count and entry.depth < best.depth)) then
+			best_id, best = id, entry
+		end
+	end
+	if not best then
+		set_status(t("RAIL_NOT_FOUND"))
+		return
+	end
+	rail.node, rail.depth, rail.servers = best_id, best.depth, best.count
+	register_depth(best.depth)
+	set_status(t("RAIL_FOUND", { servers = best.count, depth = best.depth }))
+	astral.ui.refresh()
+end
+
+set_status(t("RAIL_WAITING"))
+
+astral.ui.patch(SERVER_ICON, function(target)
+	local id = type(target) == "table" and target.node or nil
+	if id and not rail_alive() then
+		seen_icons[id] = true
+		if not discovering then
+			discovering = true
+			-- Let the whole list draw first, and keep registering out of the patch callback.
+			astral.time.after(300, discover_rail)
+		end
+	end
+	return nil
 end)
 
 astral.commands.register({

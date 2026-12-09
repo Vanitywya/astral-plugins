@@ -2,16 +2,25 @@ local settings = {}
 local requests = {}
 local toasts = {}
 local confirms = {}
-local insert, command, gateway
+local insert, command, gateway, patch
+local inserts = {}
+local nodes = {}
+local notices = {}
 local switches = {}
 local timers = 0
+local queued = {}
+local function flush()
+	while #queued > 0 do
+		table.remove(queued, 1)()
+	end
+end
 
 local stores = {}
 local guild_list = {}
 local stored_guilds = {}
 
 astral = {
-	InsertNodeType = { View = "view", Image = "image" },
+	InsertNodeType = { View = "view", Image = "image", Text = "text" },
 	InsertPosition = { Start = "start" },
 	Justify = { Center = "center" },
 	Align = { Center = "center" },
@@ -20,6 +29,7 @@ astral = {
 		t = function(key, data)
 			if data and data.channels then return key .. ":" .. data.channels .. "/" .. data.servers end
 			if data and data.failed then return key .. ":" .. data.failed end
+			if data and data.depth then return key .. ":" .. data.servers .. "@" .. data.depth end
 			if data and data.servers then return key .. ":" .. data.servers end
 			return key
 		end,
@@ -36,6 +46,7 @@ astral = {
 			return settings[key]
 		end,
 		on_change = function() end,
+		notice = function(key, _title, options) notices[key] = options.subtitle end,
 	},
 	discord = {
 		me = function() return "1" end,
@@ -63,11 +74,16 @@ astral = {
 			error("bad json")
 		end,
 	},
-	time = { after = function(_ms, callback) timers = timers + 1; callback() end },
+	time = { after = function(_ms, callback) timers = timers + 1; queued[#queued + 1] = callback end },
 	ui = {
 		toast = function(_title, content) toasts[#toasts + 1] = content end,
 		confirm = function(spec, callback) confirms[#confirms + 1] = { spec = spec, callback = callback } end,
-		insert = function(selector, build, on_press) insert = { selector = selector, build = build, on_press = on_press } end,
+		insert = function(selector, build, on_press)
+			insert = { selector = selector, build = build, on_press = on_press }
+			inserts[#inserts + 1] = insert
+		end,
+		patch = function(selector, callback) assert(selector == "navigation.server:"); patch = callback end,
+		node = function(id) return nodes[id] end,
 		refresh = function() end,
 	},
 	commands = { register = function(spec) command = spec end },
@@ -80,15 +96,54 @@ astral = {
 dofile(arg[1])
 
 assert(switches.showButton == true and switches.confirm == true and type(switches.markNow) == "function")
-assert(insert.selector.id == "you_bar_notifications_button" and insert.selector.path == "^")
 assert(command.name == "markallread")
+assert(#inserts == 0 and notices.railStatus == "RAIL_WAITING", "no button until the server list is found")
 
--- The button.
-local button = insert.build({})
-assert(button.action == "mark_all" and button.children[1].icon == "res://ic_mana_double_checkmark")
+-- The server list: rail(50) > [dm(51), separator(52), wrap(53)>icon 101, wrap(54)>icon 102,
+-- folder(60) > folder list(61) > [wrap(62)>icon 103, wrap(63)>icon 104, wrap(64)>icon 105]].
+-- The folder holds more icons than the top level, so a simple vote would pick it.
+nodes[40] = { id = 40, children = { 50 } }
+nodes[50] = { id = 50, parent = 40, children = { 51, 52, 53, 54, 60 } }
+nodes[51] = { id = 51, parent = 50, children = {} }
+nodes[52] = { id = 52, parent = 50, children = {} }
+nodes[53] = { id = 53, parent = 50, children = { 101 } }
+nodes[54] = { id = 54, parent = 50, children = { 102 } }
+nodes[60] = { id = 60, parent = 50, children = { 61 } }
+nodes[61] = { id = 61, parent = 60, children = { 62, 63, 64 } }
+nodes[62] = { id = 62, parent = 61, children = { 103 } }
+nodes[63] = { id = 63, parent = 61, children = { 104 } }
+nodes[64] = { id = 64, parent = 61, children = { 105 } }
+for icon, wrap in pairs({ [101] = 53, [102] = 54, [103] = 62, [104] = 63, [105] = 64 }) do
+	nodes[icon] = { id = icon, parent = wrap, identifier = "navigation.server:" .. icon, children = {} }
+end
+for _, icon in ipairs({ 103, 104, 105, 101, 102 }) do
+	assert(patch({ node = icon, key = tostring(icon) }) == nil, "icons are left alone")
+end
+assert(#inserts == 0, "the search waits for the list to finish drawing")
+flush()
+assert(#inserts == 1 and insert.selector.id == "navigation.server:" and insert.selector.path == "^^")
+assert(notices.railStatus == "RAIL_FOUND:5@2")
+
+-- Only the list gets the button: not the folder list ^^ from a foldered icon lands on.
+local button = insert.build({ node = 50 })
+assert(button.action == "mark_all" and button.position == "start" and button.children[1].text == "RAIL_BUTTON")
+assert(insert.build({ node = 61 }) == nil and insert.build({ node = 60 }) == nil and insert.build({}) == nil)
 settings.showButton = false
-assert(insert.build({}) == nil)
+assert(insert.build({ node = 50 }) == nil)
 settings.showButton = nil
+
+-- Once found, redraws don't search again; a new list (after Discord rebuilds it) does.
+patch({ node = 101 })
+flush()
+assert(#inserts == 1)
+nodes[50] = nil
+nodes[70] = { id = 70, parent = 40, children = { 53, 54, 52 } }
+nodes[53].parent, nodes[54].parent = 70, 70
+patch({ node = 101 })
+patch({ node = 102 })
+flush()
+assert(#inserts == 1, "same depth: no second insert")
+assert(insert.build({ node = 70 }) ~= nil and insert.build({ node = 50 }) == nil)
 
 -- Two servers in the store; one has a category (type 4) and a channel without messages.
 guild_list = { { id = "10", name = "A" }, { id = "20", name = "B" } }
@@ -151,8 +206,11 @@ api_channels[#api_channels + 1] = { id = "6000", type = 4, last_message_id = "1"
 requests[1].callback({ ok = true, body = api_channels })
 -- 200 stored + 50 fetched + 2 earlier gateway channels (100, 200) = 252 -> batches of 100, 100, 52.
 assert(#requests == 2 and #requests[2].options.body.read_states == 100)
+local timers_before = timers
 requests[2].callback({ ok = false, status = 429, body = { retry_after = 1.5 } })
-assert(timers == 1 and #requests == 3 and requests[3].options.body.read_states[1].channel_id == requests[2].options.body.read_states[1].channel_id)
+assert(timers == timers_before + 1 and #requests == 2, "waits before retrying")
+flush()
+assert(#requests == 3 and requests[3].options.body.read_states[1].channel_id == requests[2].options.body.read_states[1].channel_id)
 requests[3].callback({ ok = true, status = 204 })
 assert(#requests == 4 and #requests[4].options.body.read_states == 100)
 requests[4].callback({ ok = false, status = 500 })

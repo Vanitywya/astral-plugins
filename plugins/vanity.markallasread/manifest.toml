@@ -1,11 +1,11 @@
 id = "vanity.markallasread"
 name = "MarkAllAsRead"
-description = "Adds a button beside Notifications that marks every channel in every server you're in as read."
-version = "0.0.2"
+description = "Adds a Read all button to the top of your server list that marks every channel in every server as read."
+version = "0.0.3"
 min_api_version = "0.1.49"
 icon = "ChatCheckIcon"
 main = "main.lua"
-permissions = ["discord.api", "discord.guilds", "discord.permissions", "ui.insert", "ui.dialogs", "ui.toasts", "events.gateway", "commands"]
+permissions = ["discord.api", "discord.guilds", "discord.permissions", "ui.insert", "ui.patch", "ui.dialogs", "ui.toasts", "events.gateway", "commands"]
 
 [[authors]]
 name = "Vanity"

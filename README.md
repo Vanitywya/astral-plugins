@@ -5,7 +5,7 @@ Third-party astral plugin repository.
 | Plugin | Description |
 | --- | --- |
 | BetterBanReasons | Create custom reasons to pick from when you ban someone, each with its own message auto-delete duration. |
-| MarkAllAsRead | Adds a button beside Notifications that marks every channel in every server you're in as read. |
+| MarkAllAsRead | Adds a Read all button to the top of your server list that marks every channel in every server as read. |
 
 ## Add to astral
 

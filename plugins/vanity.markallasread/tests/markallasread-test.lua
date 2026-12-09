@@ -6,6 +6,7 @@ local toasts = {}
 local confirms = {}
 local insert, command
 local inserts = {}
+local nodes = {}
 local switches = {}
 local timers = 0
 local tasks = {}
@@ -238,6 +239,7 @@ astral = {
 			inserts[#inserts + 1] = insert
 		end,
 		refresh = function() end,
+		node = function(id) return nodes[id] end,
 	},
 	commands = { register = function(spec)
 		command = { name = spec.name, description = spec.description, execute = wrap(spec.execute) }
@@ -261,19 +263,25 @@ fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
 assert(type(switches.markNow) == "function" and command.name == "markallread")
--- The button: one insert into the server list, reached as the parent ("^") of the Messages
--- row ("navigation.messages", the same for everyone), no searching. It is the list's last
--- row: the list maps taps to servers by row position, so nothing may come before them.
-assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == "^")
-local row = insert.build({})
-assert(row.position == "end" and not row.absolute, "a real row after every server")
-assert(row.fill == true and row.justify == "center" and row.margin[2] == 8 and row.margin[4] == 8)
+-- The button: one insert into the divider row, reached from the Messages row
+-- ("navigation.messages", the same for everyone): up to the list, to its first row, then the
+-- next. Inside the divider, above its line, the list keeps the same rows in the same order
+-- (it matches taps to servers by their place among the rows).
+assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == "^>+")
+-- Layout from a real phone: list #24 > [messages #25, divider #29 > line #30, server #31, ...]
+nodes[29] = { id = 29, type = "view", children = { 30 } }
+nodes[31] = { id = 31, type = "stack", identifier = "navigation.server:1579213538440912928", children = { 32 } }
+local row = insert.build({ node = 29 })
+assert(row.position == "start" and not row.absolute, "above the divider's line, taking room inside that row")
+assert(row.fill == true and row.justify == "center" and row.margin[2] == 4 and row.margin[4] == 8)
+assert(insert.build({ node = 31 }) == nil, "never inside a server row")
+assert(insert.build({ node = 999 }) == nil and insert.build({}) == nil)
 local square = row.children[1]
 assert(square.width == 48 and square.height == 48 and square.radius == 16, "server icon sized")
 assert(square.action == "mark_all" and square.label == "BUTTON_LABEL")
 assert(square.children[1].icon == "res://ic_mana_double_checkmark")
 settings.showButton = false
-assert(insert.build({}) == nil)
+assert(insert.build({ node = 29 }) == nil)
 settings.showButton = nil
 -- Servers 10 and 20 are cached; server 20 has no cached channels, so only it is asked of the
 -- API (rate limited once). 10 has a category (4), a voice channel (2) and a channel you can't see.

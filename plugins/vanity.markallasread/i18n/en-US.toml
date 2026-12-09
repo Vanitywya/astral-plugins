@@ -1,7 +1,7 @@
 TITLE = "Mark All As Read"
 SECTION = "Mark All As Read"
 SHOW_BUTTON = "Show the Read all button"
-SHOW_BUTTON_SUBTITLE = "A Read all button after your last server, like Vencord's."
+SHOW_BUTTON_SUBTITLE = "A Read all button under the Messages button, like Vencord's."
 CONFIRM_SETTING = "Ask before marking"
 CONFIRM_SETTING_SUBTITLE = "Off: one tap marks everything as read right away, like Vencord."
 MARK_NOW = "Mark everything as read now"

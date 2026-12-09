@@ -382,16 +382,16 @@ if type(astral.settings.on_change) == "function" then
 	astral.settings.on_change("showButton", astral.ui.refresh)
 end
 
--- The "Read all" button: a server-sized square, as in Vencord, as the last row of the
--- server list.
+-- The "Read all" button: a server-sized square right under the Messages button, above the
+-- divider line, as in Vencord.
 --
--- Discord's server list is a `list` whose children are its rows (Messages, the divider, then
--- one per server), and it maps a tap to a row by its position among them: a row added before
--- the servers shifts every server by one, so taps open the server above, and the Messages row
--- has a fixed size, so nothing fits inside it. A row added after all of Discord's rows moves
--- nothing, so every tap still opens the right server. The list is the parent of the Messages
--- row ("navigation.messages", the same for everyone), so "^" from it reaches the list.
-
+-- Discord's server list is a `list` whose rows are its children: the Messages row
+-- ("navigation.messages", the same for everyone), the divider row, then one row per server.
+-- It matches a tap to a server by the server's place among those rows, so a row added before
+-- the servers makes every tap open the server above, and the Messages row has a fixed size,
+-- so nothing fits inside it. The button goes inside the divider row instead, above its line:
+-- the list keeps exactly the same rows in the same order. From the Messages row: "^" up to
+-- the list, ">" to its first row, "+" to the next one, the divider.
 local MESSAGES_ROW = "navigation.messages"
 local BUTTON_SIZE = 48
 local BUTTON_GAP = 8
@@ -400,19 +400,28 @@ local BUTTON_BACKGROUND = 0xFF2B2D31
 local BUTTON_ICON = "res://ic_mana_double_checkmark"
 local BUTTON_ICON_SIZE = 24
 
-astral.ui.insert({ id = MESSAGES_ROW, path = "^" }, function()
-	if astral.settings.get("showButton", true) ~= true then
+-- Only into the divider: a row without an id. A server row (it has one) never gets the button.
+local function is_divider(target)
+	if type(target) ~= "table" or target.node == nil or type(astral.ui.node) ~= "function" then
+		return false
+	end
+	local node = astral.ui.node(target.node)
+	return node ~= nil and (node.identifier == nil or node.identifier == "")
+end
+
+astral.ui.insert({ id = MESSAGES_ROW, path = "^>+" }, function(target)
+	if astral.settings.get("showButton", true) ~= true or not is_divider(target) then
 		return nil
 	end
-	-- A full-width row centres the square in the list, like a server. Margins are left, top,
-	-- right, bottom.
+	-- A full-width row centres the square like a server icon, above the divider's line.
+	-- Margins are left, top, right, bottom.
 	return {
 		type = astral.InsertNodeType.View,
-		position = astral.InsertPosition.End,
+		position = astral.InsertPosition.Start,
 		fill = true,
 		height = BUTTON_SIZE,
 		fixed = true,
-		margin = { 0, BUTTON_GAP, 0, BUTTON_GAP },
+		margin = { 0, BUTTON_GAP / 2, 0, BUTTON_GAP },
 		row = true,
 		justify = astral.Justify.Center,
 		align = astral.Align.Center,

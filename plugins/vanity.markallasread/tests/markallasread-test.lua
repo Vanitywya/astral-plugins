@@ -8,10 +8,7 @@ local timers = 0
 
 local stores = {}
 local guild_list = {}
-
-local function id_number(id)
-	return tonumber(id)
-end
+local stored_guilds = {}
 
 astral = {
 	InsertNodeType = { View = "view", Image = "image" },
@@ -19,7 +16,6 @@ astral = {
 	Justify = { Center = "center" },
 	Align = { Center = "center" },
 	Event = { Gateway = "gateway" },
-	DispatchType = { MessageCreate = "MESSAGE_CREATE" },
 	i18n = {
 		t = function(key, data)
 			if data and data.channels then return key .. ":" .. data.channels .. "/" .. data.servers end
@@ -41,18 +37,16 @@ astral = {
 		end,
 		on_change = function() end,
 	},
-	snowflake = {
-		compare = function(left, right)
-			local a, b = id_number(left), id_number(right)
-			if not a or not b then return nil end
-			return a < b and -1 or (a > b and 1 or 0)
-		end,
-	},
 	discord = {
 		me = function() return "1" end,
 		guilds = function() return guild_list end,
 		stored_scan = function(table_name, prefix, limit)
-			assert(table_name == "channels" and limit == 200)
+			assert(limit == 200)
+			if table_name == "guilds" then
+				assert(prefix == "")
+				return stored_guilds
+			end
+			assert(table_name == "channels")
 			return stores[prefix] or {}
 		end,
 		permissions = function(_guild, _user, channel)
@@ -178,5 +172,25 @@ dofile(arg[1])
 settings.confirm = false
 command.execute({}, {})
 assert(#requests == 0 and toasts[#toasts] == "NOTHING")
+
+-- Older astral builds without astral.discord.guilds: servers come from the stored guilds table.
+astral.discord.guilds = nil
+stored_guilds = { { key = "40", value = { id = "40", name = "Stored" } }, { key = "x", value = {} } }
+stores = { ["40"] = { { key = "40:400", value = { id = "400", guild_id = "40", type = 0, last_message_id = "123" } } } }
+requests = {}
+dofile(arg[1])
+settings.confirm = false
+command.execute({}, {})
+assert(#requests == 1 and #requests[1].options.body.read_states == 1)
+assert(requests[1].options.body.read_states[1].channel_id == "400")
+requests[1].callback({ ok = true, status = 204 })
+assert(toasts[#toasts] == "DONE:1/1")
+
+-- Snowflake ordering without astral.snowflake: longer ids are newer.
+gateway({ type = "MESSAGE_CREATE", data = { id = "99", channel_id = "400", guild_id = "40" } })
+gateway({ type = "MESSAGE_CREATE", data = { id = "1000", channel_id = "400", guild_id = "40" } })
+requests = {}
+command.execute({}, {})
+assert(requests[1].options.body.read_states[1].message_id == "1000")
 
 print("markallasread ok")

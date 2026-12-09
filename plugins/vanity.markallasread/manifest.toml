@@ -1,7 +1,7 @@
 id = "vanity.markallasread"
 name = "MarkAllAsRead"
 description = "Adds a button beside Notifications that marks every channel in every server you're in as read."
-version = "0.0.1"
+version = "0.0.2"
 min_api_version = "0.1.49"
 icon = "ChatCheckIcon"
 main = "main.lua"

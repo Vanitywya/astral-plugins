@@ -309,7 +309,11 @@ local function ban_changes(request, reason, delete_seconds)
 	end
 	reason = trim(reason or "")
 	if reason ~= "" then
-		headers[REASON_HEADER] = url_encode(astral.text.truncate(reason, MAX_REASON_LENGTH, ""))
+		local text_api = astral.text
+		local cut = type(text_api) == "table" and type(text_api.truncate) == "function"
+			and text_api.truncate(reason, MAX_REASON_LENGTH, "")
+			or reason:sub(1, MAX_REASON_LENGTH)
+		headers[REASON_HEADER] = url_encode(cut)
 	end
 	local changes = { headers = headers }
 	if delete_seconds ~= nil then

@@ -13,8 +13,18 @@ local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = 
 local latest = {}
 local running = false
 
+-- Only APIs and constants older astral builds have are used here (no astral.snowflake,
+-- astral.DispatchType or astral.discord.guilds required).
+
+-- Snowflakes are decimal strings: a longer one is newer, equal lengths compare as text.
 local function newer(candidate, current)
-	return current == nil or (astral.snowflake.compare(candidate, current) or 0) > 0
+	if current == nil then
+		return true
+	end
+	if #candidate ~= #current then
+		return #candidate > #current
+	end
+	return candidate > current
 end
 
 local function is_id(value)
@@ -33,7 +43,31 @@ local function add_target(targets, channel)
 	end
 end
 
+-- Every server you're in: Discord's server list when astral has it, else the stored servers.
+local function guild_ids()
+	local ids = {}
+	if type(astral.discord.guilds) == "function" then
+		for _, guild in ipairs(astral.discord.guilds() or {}) do
+			if type(guild) == "table" and is_id(guild.id) then
+				ids[#ids + 1] = guild.id
+			end
+		end
+		return ids
+	end
+	for _, row in ipairs(astral.discord.stored_scan("guilds", "", SCAN_LIMIT) or {}) do
+		local guild = type(row) == "table" and row.value or nil
+		local id = type(guild) == "table" and guild.id or (type(row) == "table" and row.key)
+		if is_id(id) then
+			ids[#ids + 1] = id
+		end
+	end
+	return ids
+end
+
 local function can_view(guild_id, channel_id)
+	if type(astral.discord.permissions) ~= "function" then
+		return true
+	end
 	local me = astral.discord.me()
 	local bits = me and astral.discord.permissions(guild_id, me, channel_id)
 	bits = math.tointeger(tonumber(bits))
@@ -44,16 +78,14 @@ end
 local function collect(done)
 	local targets = {}
 	local crowded = {}
-	local guilds = astral.discord.guilds() or {}
-	for _, guild in ipairs(guilds) do
-		if type(guild) == "table" and is_id(guild.id) then
-			local rows = astral.discord.stored_scan("channels", guild.id, SCAN_LIMIT) or {}
-			for _index, row in ipairs(rows) do
-				add_target(targets, type(row) == "table" and row.value or nil)
-			end
-			if #rows >= SCAN_LIMIT then
-				crowded[#crowded + 1] = guild.id
-			end
+	local guilds = guild_ids()
+	for _, guild_id in ipairs(guilds) do
+		local rows = astral.discord.stored_scan("channels", guild_id, SCAN_LIMIT) or {}
+		for _index, row in ipairs(rows) do
+			add_target(targets, type(row) == "table" and row.value or nil)
+		end
+		if #rows >= SCAN_LIMIT then
+			crowded[#crowded + 1] = guild_id
 		end
 	end
 	for channel_id, entry in pairs(latest) do
@@ -163,7 +195,7 @@ local function ask_and_mark()
 		mark_all()
 		return
 	end
-	local servers = #(astral.discord.guilds() or {})
+	local servers = #guild_ids()
 	astral.ui.confirm({
 		title = t("CONFIRM_TITLE"),
 		message = t("CONFIRM_BODY", { servers = servers }),
@@ -180,7 +212,9 @@ local section = astral.settings.section(t("SECTION"))
 section:switch("showButton", t("SHOW_BUTTON"), true, { subtitle = t("SHOW_BUTTON_SUBTITLE") })
 section:switch("confirm", t("CONFIRM_SETTING"), true, { subtitle = t("CONFIRM_SETTING_SUBTITLE") })
 section:button("markNow", t("MARK_NOW"), ask_and_mark, { subtitle = t("MARK_NOW_SUBTITLE") })
-astral.settings.on_change("showButton", astral.ui.refresh)
+if type(astral.settings.on_change) == "function" then
+	astral.settings.on_change("showButton", astral.ui.refresh)
+end
 
 astral.ui.insert({ id = BELL, path = "^" }, function()
 	if astral.settings.get("showButton", true) ~= true then
@@ -223,4 +257,4 @@ astral.events.on(astral.Event.Gateway, function(event)
 		end
 	end
 	return nil
-end, { astral.DispatchType.MessageCreate })
+end, { "MESSAGE_CREATE" })

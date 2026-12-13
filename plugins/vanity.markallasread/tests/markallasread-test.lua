@@ -153,7 +153,7 @@ end
 local function rows_for(guild_id, ids, extra)
 	local rows = {}
 	for _, id in ipairs(ids) do
-		local value = { id = id, guild_id = guild_id, type = 0 }
+		local value = { id = id, guild_id = guild_id, type = 0, last_message_id = id .. "9" }
 		for key, field in pairs(extra or {}) do value[key] = field end
 		rows[#rows + 1] = { key = guild_id .. ":" .. id, value = value }
 	end
@@ -255,10 +255,6 @@ local function fresh_plugin()
 	wrap(dofile)(arg[1])
 end
 
-local function snowflake_at(milliseconds)
-	return string.format("%d", (milliseconds - 1420070400000) << 22)
-end
-
 fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
@@ -290,26 +286,25 @@ fresh_plugin()
 cached_guilds = { { id = "10" }, { id = "20" } }
 stored_channels = {
 	["10"] = {
-		{ key = "10:100", value = { id = "100", guild_id = "10", type = 0 } },
-		{ key = "10:101", value = { id = "101", guild_id = "10", type = 4 } },
-		{ key = "10:103", value = { id = "103", guild_id = "10", type = 2 } },
-		{ key = "10:999", value = { id = "999", guild_id = "10", type = 0 } },
-		{ key = "10:106", value = { id = "106" } },
+		{ key = "10:100", value = { id = "100", guild_id = "10", type = 0, last_message_id = "1009" } },
+		{ key = "10:101", value = { id = "101", guild_id = "10", type = 4, last_message_id = "1019" } },
+		{ key = "10:103", value = { id = "103", guild_id = "10", type = 2, last_message_id = "1039" } },
+		{ key = "10:999", value = { id = "999", guild_id = "10", type = 0, last_message_id = "9999" } },
+		{ key = "10:106", value = { id = "106", last_message_id = "1069" } },
 	},
 }
-api_channels = { ["20"] = { { id = "200", type = 5 }, { id = "201", type = 15 } } }
+api_channels = { ["20"] = { { id = "200", type = 5, last_message_id = "2009" }, { id = "201", type = 15, last_message_id = "2019" } } }
 hidden["999"] = true
 rate_limited["/guilds/20/channels"] = true
 
--- One tap: no confirmation, no toast, every cached channel read on the phone at once with a
--- read marker at this moment, before any request has been answered.
-local marker = snowflake_at(now)
+-- One tap: no confirmation, no toast, every cached channel read on the phone at once with
+-- its real latest message, before any request has been answered.
 insert = { on_press = wrap(function() end) }
 command.execute({}, {})
 assert(#confirms == 0 and #toasts == 0)
 local instant = local_acks()
 assert(count(instant) == 3 and instant["100"] and instant["103"] and instant["106"], count(instant))
-assert(instant["100"].message_id == marker and instant["100"].mention_count == 0)
+assert(instant["100"].message_id == "1009" and instant["100"].mention_count == 0)
 assert(instant["100"].version == now // 1000)
 assert(not instant["101"] and not instant["999"])
 assert(#gets == 1 and gets[1] == "/guilds/20/channels", "only the uncached server is asked of the API")
@@ -322,7 +317,7 @@ accept_all()
 assert(gets[2] == "/guilds/20/channels", "rate limit waited out")
 local acked = acked_states()
 for _, id in ipairs({ "100", "103", "106", "200" }) do
-	assert(acked[id] and acked[id].message_id == marker and acked[id].read_state_type == 0, id)
+	assert(acked[id] and acked[id].message_id == id .. "9" and acked[id].read_state_type == 0, id)
 	assert(local_acks()[id], id)
 end
 assert(not acked["101"] and not acked["201"] and not acked["999"])
@@ -416,7 +411,7 @@ assert(big_total == 150 * 199 and #toasts == 0, big_total)
 fresh_plugin()
 cached_guilds, stored_guilds, stored_channels = {}, {}, {}
 api_guilds = { { id = "40" } }
-api_channels = { ["40"] = { { id = "400", type = 0 } } }
+api_channels = { ["40"] = { { id = "400", type = 0, last_message_id = "4009" } } }
 command.execute({}, {})
 accept_all()
 assert(gets[1] == "/users/@me/guilds?limit=200" and acked_states()["400"] and local_acks()["400"])

@@ -7,7 +7,6 @@ local API_WORKERS = 4
 local MAX_RETRIES = 3
 local REQUEST_TIMEOUT_MS = 15000
 local DOUBLE_TAP_MS = 1500
-local DISCORD_EPOCH_MS = 1420070400000
 local VIEW_CHANNEL = 0x400
 -- Channels a read state applies to, as in Vencord's ReadAllNotificationsButton: text,
 -- voice (its text chat), announcement, the three thread types and stage. Categories,
@@ -33,14 +32,6 @@ end
 
 local function is_id(value)
 	return type(value) == "string" and value:match("^%d+$") ~= nil
-end
-
--- A message id for this moment. Message ids are timestamps, so a read state at this id is
--- past every message already sent: no need to look up each channel's last message, which
--- is what made marking slow.
-local function snowflake_now()
-	local milliseconds = math.floor(astral.time.now_ms())
-	return string.format("%d", (milliseconds - DISCORD_EPOCH_MS) << 22)
 end
 
 local function decoded(response)
@@ -133,14 +124,14 @@ end
 -- Tells Discord on this phone that the channel is read, the way it hears about reads from
 -- your other devices, so unread dots and badges clear at once (Vencord's BULK_ACK does the
 -- same inside the desktop app). The ack-bulk request below makes it stick on Discord's side.
-local function ack_locally(channel_id)
+local function ack_locally(channel_id, message_id)
 	local gateway = astral.gateway
 	if type(gateway) ~= "table" or type(gateway.dispatch) ~= "function" then
 		return
 	end
 	pcall(gateway.dispatch, "MESSAGE_ACK", {
 		channel_id = channel_id,
-		message_id = run.message_id,
+		message_id = message_id,
 		version = run.version,
 		mention_count = 0,
 		flags = 0,
@@ -235,9 +226,13 @@ local function offer(guild_id, channel)
 	if not can_view(guild_id, channel.id) then
 		return
 	end
+	local message_id = channel.last_message_id
+	if not is_id(message_id) then
+		return
+	end
 	run.seen[channel.id] = true
-	ack_locally(channel.id)
-	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = run.message_id, read_state_type = 0 }
+	ack_locally(channel.id, message_id)
+	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = message_id, read_state_type = 0 }
 end
 
 local function source_done()
@@ -344,7 +339,6 @@ local mark_all = safely(function()
 	end
 	run = {
 		started = now,
-		message_id = snowflake_now(),
 		version = math.floor(now / 1000),
 		seen = {},
 		pending = {},

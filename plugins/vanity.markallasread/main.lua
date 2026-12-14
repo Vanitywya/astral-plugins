@@ -7,12 +7,11 @@ local API_WORKERS = 4
 local MAX_RETRIES = 3
 local REQUEST_TIMEOUT_MS = 15000
 local DOUBLE_TAP_MS = 1500
-local DISCORD_EPOCH_MS = 1420070400000
 local VIEW_CHANNEL = 0x400
--- Channels a read state applies to, as in Vencord's ReadAllNotificationsButton: text,
--- voice (its text chat), announcement, the three thread types and stage. Categories,
--- forums and the like are left out.
-local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true }
+-- Channels a read state applies to, as in Vencord's ReadAllNotificationsButton: selectable
+-- text-like channels (text, announcement, forum and media), voice/stage text chat and threads.
+-- Categories and the like are left out.
+local MESSAGE_TYPES = { [0] = true, [2] = true, [5] = true, [10] = true, [11] = true, [12] = true, [13] = true, [15] = true, [16] = true }
 
 local run = nil
 
@@ -33,14 +32,6 @@ end
 
 local function is_id(value)
 	return type(value) == "string" and value:match("^%d+$") ~= nil
-end
-
--- A message id for this moment. Message ids are timestamps, so a read state at this id is
--- past every message already sent: no need to look up each channel's last message, which
--- is what made marking slow.
-local function snowflake_now()
-	local milliseconds = math.floor(astral.time.now_ms())
-	return string.format("%d", (milliseconds - DISCORD_EPOCH_MS) << 22)
 end
 
 local function decoded(response)
@@ -130,17 +121,27 @@ local function can_view(guild_id, channel_id)
 	return bits == nil or (bits & VIEW_CHANNEL) ~= 0
 end
 
+-- astral 0.2.0 adds read_state, which follows gateway message creates; the channel cache
+-- can keep an older last_message_id, so prefer it whenever the runtime has it.
+local function read_state(channel_id)
+	if type(astral.discord.read_state) ~= "function" then
+		return nil
+	end
+	local ok, state = pcall(astral.discord.read_state, channel_id)
+	return ok and type(state) == "table" and state or nil
+end
+
 -- Tells Discord on this phone that the channel is read, the way it hears about reads from
 -- your other devices, so unread dots and badges clear at once (Vencord's BULK_ACK does the
 -- same inside the desktop app). The ack-bulk request below makes it stick on Discord's side.
-local function ack_locally(channel_id)
+local function ack_locally(channel_id, message_id)
 	local gateway = astral.gateway
 	if type(gateway) ~= "table" or type(gateway.dispatch) ~= "function" then
 		return
 	end
 	pcall(gateway.dispatch, "MESSAGE_ACK", {
 		channel_id = channel_id,
-		message_id = run.message_id,
+		message_id = message_id,
 		version = run.version,
 		mention_count = 0,
 		flags = 0,
@@ -235,9 +236,20 @@ local function offer(guild_id, channel)
 	if not can_view(guild_id, channel.id) then
 		return
 	end
+	local state = read_state(channel.id)
+	if type(state) == "table" and state.unread ~= true and (tonumber(state.mention_count) or 0) == 0 then
+		return
+	end
+	local message_id = type(state) == "table" and state.last_message_id or nil
+	if not is_id(message_id) then
+		message_id = channel.last_message_id
+	end
+	if not is_id(message_id) then
+		return
+	end
 	run.seen[channel.id] = true
-	ack_locally(channel.id)
-	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = run.message_id, read_state_type = 0 }
+	ack_locally(channel.id, message_id)
+	run.pending[#run.pending + 1] = { channel_id = channel.id, message_id = message_id, read_state_type = 0 }
 end
 
 local function source_done()
@@ -344,7 +356,6 @@ local mark_all = safely(function()
 	end
 	run = {
 		started = now,
-		message_id = snowflake_now(),
 		version = math.floor(now / 1000),
 		seen = {},
 		pending = {},

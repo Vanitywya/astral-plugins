@@ -23,6 +23,7 @@ local cached_guilds = {}
 local stored_guilds = {}
 local stored_channels = {}
 local hidden = {}
+local read_states = {}
 
 -- astral stops a plugin whose callback runs more than 200,000 Lua instructions. With the
 -- debug library (a test-only interpreter build) every callback below runs under that cap.
@@ -201,6 +202,7 @@ astral = {
 		permissions = function(_guild, _user, channel)
 			return hidden[channel] and 0 or 0x400
 		end,
+		read_state = function(channel) return read_states[channel] end,
 		request = function(options, callback)
 			if (options.method or "GET") == "GET" then
 				gets[#gets + 1] = options.path
@@ -252,6 +254,7 @@ end
 
 local function fresh_plugin()
 	reset_calls()
+	read_states = {}
 	wrap(dofile)(arg[1])
 end
 
@@ -293,7 +296,7 @@ stored_channels = {
 		{ key = "10:106", value = { id = "106", last_message_id = "1069" } },
 	},
 }
-api_channels = { ["20"] = { { id = "200", type = 5, last_message_id = "2009" }, { id = "201", type = 15, last_message_id = "2019" } } }
+api_channels = { ["20"] = { { id = "200", type = 5, last_message_id = "2009" }, { id = "201", type = 15, last_message_id = "2019" }, { id = "202", type = 16, last_message_id = "2029" } } }
 hidden["999"] = true
 rate_limited["/guilds/20/channels"] = true
 
@@ -316,12 +319,32 @@ assert(#gets == 1)
 accept_all()
 assert(gets[2] == "/guilds/20/channels", "rate limit waited out")
 local acked = acked_states()
-for _, id in ipairs({ "100", "103", "106", "200" }) do
+for _, id in ipairs({ "100", "103", "106", "200", "201", "202" }) do
 	assert(acked[id] and acked[id].message_id == id .. "9" and acked[id].read_state_type == 0, id)
 	assert(local_acks()[id], id)
 end
-assert(not acked["101"] and not acked["201"] and not acked["999"])
+assert(not acked["101"] and not acked["999"])
 assert(#toasts == 0, "silent when it works")
+
+-- Read states are fresher than the channel cache after new messages arrive. They also keep
+-- channels already read out of repeat runs, so a later tap doesn't waste its rate limit on
+-- the whole account again.
+fresh_plugin()
+cached_guilds = { { id = "50" } }
+stored_channels = {
+	["50"] = {
+		{ key = "50:500", value = { id = "500", guild_id = "50", type = 0, last_message_id = "1000" } },
+		{ key = "50:501", value = { id = "501", guild_id = "50", type = 0, last_message_id = "1000" } },
+	},
+}
+read_states = {
+	["500"] = { unread = true, mention_count = 0, last_message_id = "1001" },
+	["501"] = { unread = false, mention_count = 0, last_message_id = "1002" },
+}
+command.execute({}, {})
+accept_all()
+assert(acked_states()["500"] and acked_states()["500"].message_id == "1001", "uses the fresh read-state message id")
+assert(not acked_states()["501"], "skips a channel Discord already considers read")
 
 -- With confirmation turned on, it asks first.
 settings.confirm = true
@@ -416,9 +439,11 @@ command.execute({}, {})
 accept_all()
 assert(gets[1] == "/users/@me/guilds?limit=200" and acked_states()["400"] and local_acks()["400"])
 
--- Older astral builds without astral.discord.guilds or astral.gateway still work.
+-- Older astral builds without astral.discord.guilds, read_state or astral.gateway still work.
 fresh_plugin()
 astral.discord.guilds = nil
+local saved_read_state = astral.discord.read_state
+astral.discord.read_state = nil
 local saved_gateway = astral.gateway
 astral.gateway = nil
 stored_guilds = { { key = "40", value = { id = "40" } } }
@@ -426,6 +451,7 @@ stored_channels = { ["40"] = rows_for("40", { "400" }) }
 command.execute({}, {})
 accept_all()
 assert(acked_states()["400"] and #dispatched == 0)
+astral.discord.read_state = saved_read_state
 astral.gateway = saved_gateway
 
 -- A request that never gets an answer (some astral builds don't call back) can't wedge the

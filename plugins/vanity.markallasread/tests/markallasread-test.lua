@@ -262,26 +262,36 @@ fresh_plugin()
 
 assert(switches.showButton == true and switches.confirm == false, "no confirmation by default")
 assert(type(switches.markNow) == "function" and command.name == "markallread")
--- The button: one insert into the divider row, reached from the Messages row
--- ("navigation.messages", the same for everyone): up to the list, to its first row, then the
--- next. Inside the divider, above its line, the list keeps the same rows in the same order
--- (it matches taps to servers by their place among the rows).
-assert(#inserts == 1 and insert.selector.id == "navigation.messages" and insert.selector.path == "^>+")
--- Layout from a real phone: list #24 > [messages #25, divider #29 > line #30, server #31, ...]
-nodes[29] = { id = 29, type = "view", children = { 30 } }
-nodes[31] = { id = 31, type = "stack", identifier = "navigation.server:1579213538440912928", children = { 32 } }
-local square = insert.build({ node = 29 })
+-- The button: inserts into the divider row, reached from the Messages row
+-- ("navigation.messages", the same for everyone). Unread DM rows move the divider, so the
+-- plugin registers each place it can occupy. Inside the divider, above its line, the list
+-- keeps the same rows in the same order (it matches taps to servers by their place among
+-- the rows).
+assert(#inserts == 6)
+for depth = 1, 6 do
+	assert(inserts[depth].selector.id == "navigation.messages")
+	assert(inserts[depth].selector.path == "^>" .. string.rep("+", depth), depth)
+end
+-- Layout from a real phone with one unread DM: list #24 > messages #25, DM #27,
+-- divider #29 > line #30, server #31. DM rows have no identifier, like the divider.
+nodes[24] = { id = 24, type = "list", children = { 25, 27, 29, 31 } }
+nodes[25] = { id = 25, type = "stack", identifier = "navigation.messages", parent = 24, children = { 26 } }
+nodes[27] = { id = 27, type = "stack", parent = 24, children = { 28 } }
+nodes[29] = { id = 29, type = "view", parent = 24, children = { 30 } }
+nodes[31] = { id = 31, type = "stack", identifier = "navigation.server:1579213538440912928", parent = 24, children = { 32 } }
+local square = inserts[2].build({ node = 29 })
 assert(square.position == "start" and not square.absolute, "above the divider's line, taking room inside that row")
 -- The square on its own (no full-width wrapper, which the narrow divider squeezed) and no
 -- extra margins, so it lines up with the server icons.
 assert(not square.fill and square.margin == nil)
-assert(insert.build({ node = 31 }) == nil, "never inside a server row")
-assert(insert.build({ node = 999 }) == nil and insert.build({}) == nil)
+assert(inserts[1].build({ node = 27 }) == nil, "never inside a direct-message row")
+assert(inserts[2].build({ node = 31 }) == nil, "never inside a server row")
+assert(inserts[2].build({ node = 999 }) == nil and inserts[2].build({}) == nil)
 assert(square.width == 48 and square.height == 48 and square.radius == 16, "server icon sized")
 assert(square.action == "mark_all" and square.label == "BUTTON_LABEL")
 assert(square.children[1].icon == "res://ic_mana_double_checkmark")
 settings.showButton = false
-assert(insert.build({ node = 29 }) == nil)
+assert(inserts[2].build({ node = 29 }) == nil)
 settings.showButton = nil
 -- Servers 10 and 20 are cached; server 20 has no cached channels, so only it is asked of the
 -- API (rate limited once). 10 has a category (4), a voice channel (2) and a channel you can't see.

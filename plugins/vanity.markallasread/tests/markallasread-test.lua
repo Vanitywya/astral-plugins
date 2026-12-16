@@ -345,16 +345,22 @@ stored_channels = {
 	["50"] = {
 		{ key = "50:500", value = { id = "500", guild_id = "50", type = 0, last_message_id = "1000" } },
 		{ key = "50:501", value = { id = "501", guild_id = "50", type = 0, last_message_id = "1000" } },
+		{ key = "50:502", value = { id = "502", guild_id = "50", type = 15, last_message_id = "1000" } },
+		{ key = "50:503", value = { id = "503", guild_id = "50", type = 11, parent_id = "502", last_message_id = "1002" } },
 	},
 }
 read_states = {
 	["500"] = { unread = true, mention_count = 0, last_message_id = "1001" },
 	["501"] = { unread = false, mention_count = 0, last_message_id = "1002" },
+	["502"] = { unread = false, mention_count = 0, last_message_id = "1000" },
+	["503"] = { unread = true, mention_count = 1, last_message_id = "1002" },
 }
 command.execute({}, {})
 accept_all()
 assert(acked_states()["500"] and acked_states()["500"].message_id == "1001", "uses the fresh read-state message id")
 assert(not acked_states()["501"], "skips a channel Discord already considers read")
+assert(acked_states()["502"] and acked_states()["502"].message_id == "1002", "forum parents ack the newest post")
+assert(local_acks()["502"] and local_acks()["502"].message_id == "1002")
 
 -- With confirmation turned on, it asks first.
 settings.confirm = true
